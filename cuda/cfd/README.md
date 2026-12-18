@@ -41,17 +41,17 @@ make KERNEL_DIM="-DRD_WG_SIZE_1=128 -DRD_WG_SIZE_2=192 -DRD_WG_SIZE_3=128 -DRD_W
 ### Examples
 ```bash
 # Standard testing
-./euler3d ../../data/cfd/cfd.domn.100K
+./euler3d ../../data/datasets/cfd/cfd.domn.100K
 
 # Large simulation with faster variant
-./pre_euler3d ../../data/cfd/missile.domn.0.2M
+./pre_euler3d ../../data/datasets/cfd/missile.domn.0.2M
 
 # Double precision
-./euler3d_double ../../data/cfd/fvcorr.domn.193K
+./euler3d_double ../../data/datasets/cfd/fvcorr.domn.193K
 ```
 
 ### Available Test Data
-Navigate to ../../data/cfd/ for mesh files:
+Mesh files in `../../data/datasets/cfd/` (make more with `../../data/generators/cfd/generate.sh`):
 - cfd.domn.97K / cfd.domn.100K (standard testing)
 - fvcorr.domn.097K / fvcorr.domn.193K (alternative format)
 - missile.domn.0.2M (large missile geometry)

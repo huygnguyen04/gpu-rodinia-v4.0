@@ -1,1 +1,1 @@
-./heartwall ../../data/heartwall/test.avi 20 4
+./heartwall ../../data/datasets/heartwall/test.avi 20 4

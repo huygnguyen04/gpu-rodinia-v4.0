@@ -67,8 +67,8 @@ make DEFS="-DGPU_TIMER"
 
 - `-i <file>`: Use matrix from input file
   ```bash
-  ./cuda/lud_cuda -i ../../data/lud/256.dat
-  ./cuda/lud_cuda -i ../../data/lud/512.dat
+  ./cuda/lud_cuda -i ../../data/datasets/lud/256.dat
+  ./cuda/lud_cuda -i ../../data/datasets/lud/512.dat
   ```
 
 - `-v`: Enable verification (compare with CPU result)
@@ -85,7 +85,7 @@ make DEFS="-DGPU_TIMER"
 ./cuda/lud_cuda -s 2048
 
 # Verify with sample data
-./cuda/lud_cuda -i ../../data/lud/512.dat -v
+./cuda/lud_cuda -i ../../data/datasets/lud/512.dat -v
 ```
 
 ### Input Data Requirements

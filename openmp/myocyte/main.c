@@ -256,7 +256,7 @@ int main(int argc, char *argv []){
 
 	// y
 	for(i=0; i<workload; i++){
-		read(	"../../data/myocyte/y.txt",
+		read(	"../../data/datasets/myocyte/y.txt",
 					y[i][0],
 					91,
 					1,
@@ -265,7 +265,7 @@ int main(int argc, char *argv []){
 
 	// params
 	for(i=0; i<workload; i++){
-		read(	"../../data/myocyte/params.txt",
+		read(	"../../data/datasets/myocyte/params.txt",
 					params[i],
 					16,
 					1,

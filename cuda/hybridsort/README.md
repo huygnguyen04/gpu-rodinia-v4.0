@@ -58,12 +58,9 @@ Generates and sorts 2^22 (4,194,304) random floats in [0,1).
 - Example: `0.5 0.1 0.8 0.3`
 
 ### Sample Data
-Generate test data using scripts in `../../data/hybridsort/`:
 ```bash
-cd ../../data/hybridsort/
-python hybrid_gen.py 1000000 1M    # creates 1M.txt with 1M floats
-cd -
-./hybridsort ../../data/hybridsort/1M.txt
+bash ../../data/generators/hybridsort/generate.sh    # creates 1K.txt to 100M.txt
+./hybridsort ../../data/datasets/hybridsort/1M.txt
 ```
 
 ## Algorithm Details

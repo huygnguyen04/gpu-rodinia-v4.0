@@ -46,7 +46,7 @@ $(EXE):	./main.o \
 			$(OCL_LIB) -o $(EXE)
 
 run: $(EXE)
-	./$(EXE) -n 100 -f ../../data/heartwall/test.avi -i ../../data/heartwall/input.txt -p 0 -d 0
+	./$(EXE) -n 100 -f ../../data/datasets/heartwall/test.avi -i ../../data/datasets/heartwall/input.txt -p 0 -d 0
 
 # ======================================================================================================================================================150
 #	MAIN FUNCTION

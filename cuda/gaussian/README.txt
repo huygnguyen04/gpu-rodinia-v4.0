@@ -56,11 +56,11 @@ make KERNEL_DIM="-DRD_WG_SIZE_0=128 -DRD_WG_SIZE_1=16"
 #### Using Matrix Files
 ```bash
 # Process pre-generated matrix file
-./gaussian -f ../../data/gaussian/matrix4.txt
+./gaussian -f ../../data/datasets/gaussian/matrix4.txt
 
 # Standard test cases
-./gaussian -f ../../data/gaussian/matrix16.txt
-./gaussian -f ../../data/gaussian/matrix1024.txt
+./gaussian -f ../../data/datasets/gaussian/matrix16.txt
+./gaussian -f ../../data/datasets/gaussian/matrix1024.txt
 ```
 
 #### Generate Internal Matrix
@@ -81,7 +81,7 @@ make KERNEL_DIM="-DRD_WG_SIZE_0=128 -DRD_WG_SIZE_1=16"
 ### Example Usage
 ```bash
 # Small test with file input
-./gaussian -f ../../data/gaussian/matrix4.txt
+./gaussian -f ../../data/datasets/gaussian/matrix4.txt
 
 # Medium benchmark with internal generation
 ./gaussian -s 128
@@ -96,10 +96,10 @@ make KERNEL_DIM="-DRD_WG_SIZE_0=128 -DRD_WG_SIZE_1=16"
 ## Required Data Files
 
 ### Using Pre-generated Matrices
-Matrix files are available in `../../data/gaussian/`:
+Matrix files are available in `../../data/datasets/gaussian/`:
 - **`matrix3.txt`** to **`matrix1024.txt`** - Various sizes from 3×3 to 1024×1024
 - **Format**: Includes coefficient matrix, right-hand side, and exact solution
-- **Generation**: Use `matrixGenerator.py` in the data directory for additional sizes
+- **Generation**: `bash ../../data/generators/gaussian/generate.sh 512 2048` makes additional sizes
 
 ### Internal Matrix Generation
 - **No files required**: Use `-s size` option

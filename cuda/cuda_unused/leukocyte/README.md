@@ -28,13 +28,13 @@ make OUTPUT=Y
 ### Example Usage
 ```bash
 # Basic execution with 5 frames
-./CUDA/leukocyte ../../data/leukocyte/testfile.avi 5
+./CUDA/leukocyte ../../../data/datasets/leukocyte/testfile.avi 5
 
 # Process more frames for extended analysis
-./CUDA/leukocyte ../../data/leukocyte/testfile.avi 50
+./CUDA/leukocyte ../../../data/datasets/leukocyte/testfile.avi 50
 
 # Full analysis with many frames
-./CUDA/leukocyte ../../data/leukocyte/testfile.avi 100
+./CUDA/leukocyte ../../../data/datasets/leukocyte/testfile.avi 100
 ```
 
 ## Required Data Files
@@ -43,7 +43,7 @@ The benchmark requires video data files that must be downloaded separately:
 
 - **`testfile.avi`** - Test video file containing microscopy footage of blood vessels with leukocytes
 
-**Data Location**: Download from [GitHub release](https://github.com/huygnguyen04/gpu-rodinia-v4.0/releases/tag/leukocyte-sample-data) and place in `../../data/leukocyte/`
+**Data Location**: Download from [GitHub release](https://github.com/huygnguyen04/gpu-rodinia-v4.0/releases/tag/leukocyte-sample-data) and place in `../../../data/datasets/leukocyte/`
 
 ## Algorithm Details
 

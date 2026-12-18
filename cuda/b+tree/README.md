@@ -28,13 +28,13 @@ make KERNEL_DIM="-DRD_WG_SIZE_0=256"
 ### Examples
 ```bash
 # Run with sample 1M dataset
-./b+tree.out file ../../data/b+tree/mil.txt command ../../data/b+tree/command.txt
+./b+tree.out file ../../data/datasets/b+tree/btree1M.txt command ../../data/datasets/b+tree/command1M.txt
 
 # Run with 1K dataset
-./b+tree.out file ../../data/b+tree/my_file.txt command ../../data/b+tree/command.txt
+./b+tree.out file ../../data/datasets/b+tree/btree1K.txt command ../../data/datasets/b+tree/command1K.txt
 
 # Using generated datasets (after running data generation)
-./b+tree.out file ../../data/b+tree/btree1M.txt command ../../data/b+tree/command1M.txt
+./b+tree.out file ../../data/datasets/b+tree/btree10M.txt command ../../data/datasets/b+tree/command10M.txt
 ```
 
 ## Command File Operations
@@ -76,11 +76,8 @@ j <num_range_searches> <range_size>
 ```
 
 ### Generating Test Data
-Navigate to the data directory to generate test datasets:
 ```bash
-cd ../../data/b+tree
-python btreegen.py 1000000 1M    # Creates btree1M.txt and command1M.txt
-./gen_data.sh                    # Generates multiple dataset sizes
+bash ../../data/generators/b+tree/generate.sh    # 10K to 10M entries in data/datasets/b+tree
 ```
 
 ## Output

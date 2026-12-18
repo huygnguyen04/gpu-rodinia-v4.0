@@ -52,7 +52,7 @@ struct dwt {
 int getImg(char * srcFilename, unsigned char *srcImg, int inputSize)
 {
     // printf("Loading ipnput: %s\n", srcFilename);
-    char *path = "../../data/dwt2d/";
+    char *path = "../../../data/datasets/dwt2d/";
     char *newSrc = NULL;
     
     if((newSrc = (char *)malloc(strlen(srcFilename)+strlen(path)+1)) != NULL)
@@ -64,7 +64,7 @@ int getImg(char * srcFilename, unsigned char *srcImg, int inputSize)
     }
     printf("Loading ipnput: %s\n", srcFilename);
 
-    //srcFilename = strcat("../../data/dwt2d/",srcFilename);
+    //srcFilename = strcat("../../../data/datasets/dwt2d/",srcFilename);
     //read image
     int i = open(srcFilename, O_RDONLY, 0644);
     if (i == -1) { 

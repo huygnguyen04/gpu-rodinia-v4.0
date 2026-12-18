@@ -34,10 +34,10 @@ make OUTPUT=Y
 ### Example Usage
 ```bash
 # Basic execution with 20 frames
-./heartwall ../../data/heartwall/test.avi 20
+./heartwall ../../../data/datasets/heartwall/test.avi 20
 
 # Process more frames for extended analysis
-./heartwall ../../data/heartwall/test.avi 50
+./heartwall ../../../data/datasets/heartwall/test.avi 50
 ```
 
 ## Required Data Files
@@ -47,7 +47,7 @@ The benchmark requires video data files that must be downloaded separately:
 - **`test.avi`** - Test video file containing ultrasound cardiac imaging data
 - **`input.txt`** - Configuration file with tracking parameters
 
-**Data Location**: Download from [GitHub release](https://github.com/huygnguyen04/gpu-rodinia-v4.0/releases/tag/heartwall-sample-data) and place in `../../data/heartwall/`
+**Data Location**: Download from [GitHub release](https://github.com/huygnguyen04/gpu-rodinia-v4.0/releases/tag/heartwall-sample-data) and place in `../../../data/datasets/heartwall/`
 
 ## Algorithm Details
 

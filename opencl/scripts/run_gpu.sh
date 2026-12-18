@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-OCLDIR=$DIR/gpu-rodinia/opencl
+OCLDIR=$DIR/..
 
 # 10 in total
 #  and  does not work

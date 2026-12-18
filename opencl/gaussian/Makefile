@@ -25,7 +25,7 @@ release:
 	$(CC) $(KERNEL_DIM) $(CC_FLAGS) -fopenmp $(SRC) -o $(EXE) -I$(OPENCL_INC) -L$(OPENCL_LIB) -lOpenCL -I../util -DTIMING -Wno-unused-result
 
 run:
-	#./gaussian.out -p 0 -d 0 -f ../../data/gaussian/matrix1024.txt
+	#./gaussian.out -p 0 -d 0 -f ../../data/datasets/gaussian/matrix1024.txt
 	./gaussian.out -s 2048 -p 0 -d 0
 
 clean: 

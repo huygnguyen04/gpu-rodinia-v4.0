@@ -78,12 +78,11 @@ This enables detailed output generation for validation and debugging.
 The benchmark processes BMP image files. Compatible formats:
 - **24-bit RGB BMP**: Standard bitmap format
 - **Various sizes**: 4x4 to 1024x1024+ pixels
-- **Test images**: Available in `../../data/cuda_unused/dwt2d/`
+- **Test images**: Available in `../../../data/datasets/dwt2d/`
 
 Generate additional test images using:
 ```bash
-cd ../../data/cuda_unused/dwt2d/
-./gen_data.sh
+bash ../../../data/generators/dwt2d/generate.sh
 ```
 
 ## CUDA Implementation Details
