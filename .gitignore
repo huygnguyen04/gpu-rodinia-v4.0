@@ -1,6 +1,3 @@
-# data/*
-# !data/.gitkeep
-
 *.o
 *.orig
 *.swp
@@ -19,24 +16,45 @@ opencl/nw/nw
 openmp/nn/nn
 openmp/nn/hurricane_gen
 openmp/particlefilter/particle_filter
-data/bfs/legacy_graphs/graphgen
-data/hotspot/inputGen/hotspot_generator
-data/lud/lud_gen
+/bin/
+cuda/bfs/*/bfs
+cuda/bfs/*/bfs_nvtx
+cuda/kmeans/*/kmeans
+cuda/kmeans/*/kmeans_large
+cuda/huffman/*/huffman
+cuda/nn/*/nn
+cuda/hotspot/*/hotspot
+cuda/hotspot/*/hotspot_v1
+cuda/*/*/build/
+data/generators/bfs/random/graphgen
+data/generators/hotspot/hotspot_generator
+data/generators/hotspot3D/hotspot3D_generator
+data/generators/kmeans/datagen
+data/generators/lud/lud_gen
+data/generators/nn/hurricanegen
+__pycache__/
+
+# Output files that BFS writes into the current folder
+/result.txt
+cuda/bfs/*/result.txt
+result_gunrock*.txt
 
 # Autoconf leftovers from building the meschach library (leukocyte)
 **/meschach_lib/config.log
 **/meschach_lib/config.cache
 
 # ---------------------------------------------------------------------------
-# Profiling output (nsys / ncu)
+# Profiling output (nsys / ncu). The summaries and figures in results/ are committed.
 # ---------------------------------------------------------------------------
+results/*/raw/
 *.nsys-rep
 *.ncu-rep
 *.qdrep
 *.sqlite
 
 # ---------------------------------------------------------------------------
-# Large / downloaded datasets (get them from the Box link in README.md)
+# Large / downloaded datasets. data/datasets/.gitignore lists the small inputs that
+# are committed.
 # ---------------------------------------------------------------------------
 *.fvecs
 *.bvecs

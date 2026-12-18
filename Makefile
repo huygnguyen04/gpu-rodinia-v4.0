@@ -6,28 +6,36 @@ CUDA_BIN_DIR := $(RODINIA_BASE_DIR)/bin/linux/cuda
 OMP_BIN_DIR := $(RODINIA_BASE_DIR)/bin/linux/omp
 OPENCL_BIN_DIR := $(RODINIA_BASE_DIR)/bin/linux/opencl
 
-# Paths are relative to cuda/ (BFS is split into legacy and modern builds;
-# benchmarks that are not maintained live in cuda/cuda_unused/).
-CUDA_DIRS := cuda_unused/backprop bfs/bfs_3.1/src bfs/bfs_frontier/src cfd gaussian cuda_unused/heartwall hotspot kmeans lavaMD cuda_unused/leukocyte lud nn	nw cuda_unused/srad streamcluster particlefilter pathfinder mummergpu
+# Paths are relative to cuda/. The modernized benchmarks have a _3.1 (original) and a
+# _4.0 (modern) version; benchmarks that are not maintained live in cuda/cuda_unused/.
+MODERN_DIRS := bfs/bfs_3.1 bfs/bfs_4.0 kmeans/kmeans_3.1 kmeans/kmeans_4.0 huffman/huffman_3.1 huffman/huffman_4.0 nn/nn_3.1 nn/nn_4.0 hotspot/hotspot_3.1 hotspot/hotspot_4.0
+CUDA_DIRS := $(MODERN_DIRS) cuda_unused/backprop cfd gaussian cuda_unused/heartwall lavaMD cuda_unused/leukocyte lud nw cuda_unused/srad streamcluster particlefilter pathfinder mummergpu
 OMP_DIRS  := backprop bfs cfd		   heartwall hotspot kmeans lavaMD leukocyte lud nn nw srad streamcluster particlefilter pathfinder mummergpu
 OCL_DIRS  := backprop bfs cfd gaussian heartwall hotspot kmeans lavaMD leukocyte lud nn	nw srad streamcluster particlefilter pathfinder
+
+.PHONY: all CUDA OMP OPENCL clean CUDA_clean OMP_clean OCL_clean
 
 all: CUDA OMP OPENCL
 
 CUDA: 
 	mkdir -p $(CUDA_BIN_DIR)
+	cd cuda/bfs/bfs_3.1;		make;	cp bfs $(CUDA_BIN_DIR)/bfs_3.1
+	cd cuda/bfs/bfs_4.0;		make;	cp bfs $(CUDA_BIN_DIR)/bfs_4.0
+	cd cuda/kmeans/kmeans_3.1;	make;	cp kmeans $(CUDA_BIN_DIR)/kmeans_3.1
+	cd cuda/kmeans/kmeans_4.0;	make;	cp kmeans $(CUDA_BIN_DIR)/kmeans_4.0
+	cd cuda/huffman/huffman_3.1;	make;	cp huffman $(CUDA_BIN_DIR)/huffman_3.1
+	cd cuda/huffman/huffman_4.0;	make;	cp huffman $(CUDA_BIN_DIR)/huffman_4.0
+	cd cuda/nn/nn_3.1;		make;	cp nn $(CUDA_BIN_DIR)/nn_3.1
+	cd cuda/nn/nn_4.0;		make;	cp nn $(CUDA_BIN_DIR)/nn_4.0
+	cd cuda/hotspot/hotspot_3.1;	make;	cp hotspot $(CUDA_BIN_DIR)/hotspot_3.1
+	cd cuda/hotspot/hotspot_4.0;	make;	cp hotspot $(CUDA_BIN_DIR)/hotspot_4.0
 	cd cuda/cuda_unused/backprop;	make;	cp backprop $(CUDA_BIN_DIR)
-	cd cuda/bfs/bfs_3.1/src;	make;	cp bfs.out $(CUDA_BIN_DIR)/bfs
-	cd cuda/bfs/bfs_frontier/src;	make;	cp bfs_gunrock_*.out $(CUDA_BIN_DIR)/
 	cd cuda/cfd;			make;	cp euler3d euler3d_double pre_euler3d pre_euler3d_double $(CUDA_BIN_DIR)
 	cd cuda/gaussian;		make;	cp gaussian $(CUDA_BIN_DIR)
 	cd cuda/cuda_unused/heartwall;	make;	cp heartwall $(CUDA_BIN_DIR)
-	cd cuda/hotspot;		make;	cp hotspot $(CUDA_BIN_DIR)
-	cd cuda/kmeans;			make;	cp kmeans $(CUDA_BIN_DIR)
 	cd cuda/lavaMD;			make;	cp lavaMD $(CUDA_BIN_DIR)
 	cd cuda/cuda_unused/leukocyte;	make;	cp CUDA/leukocyte $(CUDA_BIN_DIR)
 	cd cuda/lud;			make;	cp cuda/lud_cuda $(CUDA_BIN_DIR)
-	cd cuda/nn;				make;	cp nn $(CUDA_BIN_DIR)
 	cd cuda/nw;			make;	cp needle $(CUDA_BIN_DIR)
 	cd cuda/cuda_unused/srad/srad_v1;	make;	cp srad $(CUDA_BIN_DIR)/srad_v1
 	cd cuda/cuda_unused/srad/srad_v2;	make;   cp srad $(CUDA_BIN_DIR)/srad_v2
