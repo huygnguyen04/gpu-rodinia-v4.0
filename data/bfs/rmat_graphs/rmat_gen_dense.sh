@@ -49,7 +49,7 @@ do
     LABEL=${LABELS[$V]}
     E=$((V * EDGE_FACTOR))
     RAW_OUT="rmat_${LABEL}.txt"
-    ROD_OUT="graph${LABEL}_sparse.txt"
+    ROD_OUT="graph${LABEL}_dense.txt"
 
     echo "--------------------------------------------"
     echo "[1] Generating $RAW_OUT ($V vertices, $E edges)"
@@ -60,8 +60,8 @@ do
     echo "[2] Converting to Rodinia format -> $ROD_OUT"
     python3 $CONVERT $RAW_OUT $ROD_OUT $SRC_NODE
 
-    echo "[?] Done: $ROD_OUT"
+    echo "[3] Done: $ROD_OUT"
     echo
 done
 
-echo "? All RMAT graphs generated and converted successfully."
+echo "All RMAT graphs generated and converted successfully."

@@ -56,6 +56,15 @@ def convert_rmat_to_rodinia(input_file, output_file, source_node=0):
     num_edges = len(edges)
     
     print(f"  Loaded {num_edges:,} edges")
+
+    # Both BFS readers (bfs_3.1 and bfs_frontier) store edge offsets and the
+    # edge count as 32-bit int. A graph with >= 2^31 adjacency entries (e.g.
+    # 32M vertices x EF=64) would overflow silently, so refuse to write it.
+    INT32_MAX = 2**31 - 1
+    if num_edges > INT32_MAX:
+        print(f"Error: {num_edges:,} edges exceeds INT32_MAX ({INT32_MAX:,}); "
+              "the Rodinia BFS readers use 32-bit edge offsets.")
+        sys.exit(1)
     
     # Find number of nodes
     num_nodes = max(sources.max(), destinations.max()) + 1
