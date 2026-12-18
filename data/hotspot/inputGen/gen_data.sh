@@ -4,6 +4,11 @@
 # Generates a few different dataset sizes from small to large
 # Just run: ./gen_data.sh
 
+# Build the generator if needed (binary is not committed)
+if [ ! -x "./hotspot_generator" ]; then
+    make hotspot_generator || exit 1
+fi
+
 # Generate different sizes (small to large)
 echo "Generating datasets:"
 

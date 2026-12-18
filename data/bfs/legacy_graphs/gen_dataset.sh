@@ -1,5 +1,10 @@
 #!/bin/bash
 
+# Build the generator if needed (binary is not committed)
+if [ ! -x "./graphgen" ]; then
+    make graphgen || exit 1
+fi
+
 ./graphgen 1024 1k
 ./graphgen 2048 2k
 ./graphgen 4096 4k
