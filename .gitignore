@@ -6,3 +6,54 @@
 *.swp
 *.gch
 *.out
+*.a
+*.linkinfo
+
+# ---------------------------------------------------------------------------
+# Build outputs that have no file extension (rebuilt by each Makefile)
+# ---------------------------------------------------------------------------
+**/b+tree/penmp
+**/hotspot3D/3D
+openmp/leukocyte/OpenMP/leukocyte
+opencl/nw/nw
+openmp/nn/nn
+openmp/nn/hurricane_gen
+openmp/particlefilter/particle_filter
+data/bfs/legacy_graphs/graphgen
+data/hotspot/inputGen/hotspot_generator
+data/lud/lud_gen
+
+# Autoconf leftovers from building the meschach library (leukocyte)
+**/meschach_lib/config.log
+**/meschach_lib/config.cache
+
+# ---------------------------------------------------------------------------
+# Profiling output (nsys / ncu)
+# ---------------------------------------------------------------------------
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite
+
+# ---------------------------------------------------------------------------
+# Large / downloaded datasets (get them from the Box link in README.md)
+# ---------------------------------------------------------------------------
+*.fvecs
+*.bvecs
+*.ivecs
+
+# ---------------------------------------------------------------------------
+# Editor, OS and LaTeX clutter
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.aux
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+rodinia_v4_modernization.log
+
+# Separate git repository (project website) kept next to this checkout
+rodinia-website/
