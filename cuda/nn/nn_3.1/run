@@ -1,0 +1,6 @@
+#!/bin/bash
+# Usage: ./run [list_file]     (a file list inside data/datasets/nn)
+# The list names its .db files relative to that folder, so run from there.
+HERE=$(cd "$(dirname "$0")" && pwd)
+cd "$HERE/../../../data/datasets/nn" || exit 1
+"$HERE/nn" "${1:-filelist.txt}" -r 5 -lat 30 -lng 90
