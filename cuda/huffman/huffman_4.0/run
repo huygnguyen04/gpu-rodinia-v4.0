@@ -1,0 +1,4 @@
+#!/bin/bash
+# Usage: ./run [input_file]
+HERE=$(cd "$(dirname "$0")" && pwd)
+"$HERE/huffman" "${1:-$HERE/../../../data/datasets/huffman/test1024_H2.206587175259.in}"

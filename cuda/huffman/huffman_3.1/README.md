@@ -1,36 +1,34 @@
-## PAVLE: CUDA Huffman Encoder (VLC)
+# Huffman 3.1
 
-CUDA-accelerated variable-length (Huffman) encoder with a CPU reference for correctness and timing comparisons.
+The original Rodinia Huffman encoder (PAVLE, A. Balevic 2009), with a CPU encoder to compare with.
 
-### Key files
+Two fixes were added: codewords are limited to 16 bits, and the program stops with an error when a
+block does not fit its fixed 8192-bit buffer. Before, such inputs gave a wrong result without a
+warning. [Huffman 4.0](../huffman_4.0/README.md) has no such limit.
+Details: [HUFFMAN_FIXES.md](../../../docs/huffman/HUFFMAN_FIXES.md).
+
+### Key files (in `src/`)
 - `main_test_cu.cu`: entry point, timing, and end-to-end pipeline
 - `vlc_kernel_sm64huff.cu`: GPU VLC encoder kernel
 - `scan.cu`, `pack_kernels.cu`: prefix-sum and packing helpers (used in testing/validation)
 - `cpuencode.cpp/.h`: CPU reference encoder
 - `huffTree.h`, `hist.cu`, `load_data.h`: build codebook from input (GPU histogram + CPU tree)
-- `Makefile`: build rules (NVCC)
-
-### Requirements
-- CUDA toolkit (update `CUDA_INCLUDEPATH` in `Makefile` for your install)
-- A GPU supporting the specified arch (`-arch=sm_75` by default; adjust for your GPU)
-- C++ compiler for host code
 
 ### Build
 ```bash
-make pavle   # or simply: make
+make
 ```
 Useful options:
-- `make clean`
-- `make TESTING=1` to add `-DTESTING` at compile time
-- `make CACHECWLUT=1` to add `-DCACHECWLUT`
+- `make TESTING=1`: also check the GPU output against the CPU, bit for bit
+- `make CACHECWLUT=1`: cache the codeword table in shared memory
+- `make DEBUG=1`: debug build
+
+Run `make clean` before you change an option.
 
 ### Usage
 ```bash
-./pavle <input_file>
-```
-Example dataset:
-```bash
-./pavle ../../data/huffman/test1024_H2.206587175259.in
+./run                   # the 1 MB test file
+./huffman <input_file>
 ```
 Note: An input file is required. The file is read as raw bytes. Internally, encoding operates on 32-bit words and processes 4 byte-symbols per word; non-multiple-of-4 sizes are truncated to the largest multiple of 4.
 
