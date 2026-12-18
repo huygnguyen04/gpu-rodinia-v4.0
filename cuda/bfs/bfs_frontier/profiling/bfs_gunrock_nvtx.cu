@@ -1,5 +1,5 @@
-// Compile: nvcc -O3 -std=c++17 -arch=sm_80 bfs_gunrock_style_opt_fixed.cu -o bfs_gunrock_style_opt_fixed -lnvToolsExt
-// Run:     ./bfs_gunrock_style_opt_fixed <rodinia_csr_graph.txt>
+// Compile: make ARCH=sm_80 GPU=a100   (NVTX3 is header-only; no -lnvToolsExt needed)
+// Run:     ./bfs_gunrock_nvtx_a100.out <rodinia_csr_graph.txt>
 
 #include <cuda_runtime.h>
 #include <nvtx3/nvToolsExt.h>
@@ -132,9 +132,13 @@ __global__ void bfs_push_medium(
         int v   = medQ[warp_id];
         int beg = row[v], end = row[v+1];
 
-        for (int e = beg + lane; e < end; e += lanes_per_warp) {
-            int u = col[e];
-            bool is_new = bit_test_and_set(visited, u);
+        // Loop bound is warp-uniform (all lanes share beg/end) so every lane
+        // reaches __ballot_sync/__shfl_sync with the full mask, even when the
+        // degree is not a multiple of 32 (required for correctness on Volta+).
+        for (int e0 = beg; e0 < end; e0 += lanes_per_warp) {
+            int e = e0 + lane;
+            int u = (e < end) ? col[e] : -1;
+            bool is_new = (u >= 0) && bit_test_and_set(visited, u);
             unsigned mask = __ballot_sync(0xFFFFFFFF, is_new);
             int count = __popc(mask);
             if (count) {
@@ -166,9 +170,13 @@ __global__ void bfs_push_large(
         int beg = row[v], end = row[v+1];
 
         // strip-mine edges across all threads in the block
-        for (int e = beg + threadIdx.x; e < end; e += blockDim.x) {
-            int u = col[e];
-            bool is_new = bit_test_and_set(visited, u);
+        // Block-uniform trip count: every thread runs the same iterations, so
+        // each warp converges on __ballot_sync/__shfl_sync with the full mask
+        // even when the degree is not a multiple of blockDim.x.
+        for (int e0 = beg; e0 < end; e0 += blockDim.x) {
+            int e = e0 + threadIdx.x;
+            int u = (e < end) ? col[e] : -1;
+            bool is_new = (u >= 0) && bit_test_and_set(visited, u);
             unsigned mask = __ballot_sync(0xFFFFFFFF, is_new);
             int count = __popc(mask);
             if (count) {
