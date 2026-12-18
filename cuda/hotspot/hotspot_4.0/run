@@ -1,0 +1,7 @@
+#!/bin/bash
+# Usage: ./run [grid_size] [pyramid_height] [iterations] [extra options, e.g. --depth=8]
+# Set EXE=hotspot_v1 to run the v1 kernel instead of v2.
+HERE=$(cd "$(dirname "$0")" && pwd)
+DATA=$HERE/../../../data/datasets/hotspot
+GRID=${1:-512}
+"$HERE/${EXE:-hotspot}" "$GRID" "${2:-2}" "${3:-2}" "$DATA/temp_$GRID" "$DATA/power_$GRID" "output_$GRID.out" "${@:4}"

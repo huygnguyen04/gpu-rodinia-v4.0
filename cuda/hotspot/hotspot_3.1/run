@@ -1,0 +1,6 @@
+#!/bin/bash
+# Usage: ./run [grid_size] [pyramid_height] [iterations]
+HERE=$(cd "$(dirname "$0")" && pwd)
+DATA=$HERE/../../../data/datasets/hotspot
+GRID=${1:-512}
+"$HERE/hotspot" "$GRID" "${2:-2}" "${3:-2}" "$DATA/temp_$GRID" "$DATA/power_$GRID" "output_$GRID.out"
