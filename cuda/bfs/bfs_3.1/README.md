@@ -14,9 +14,7 @@ bfs_3.1/
 │   ├── kernel2.cu
 │   └── Makefile
 └── profiling/        # NVTX-instrumented version for profiling
-    ├── bfs_nvtx.cu
-    ├── kernel.cu
-    ├── kernel2.cu
+    ├── bfs_nvtx.cu   # includes ../src/kernel.cu and ../src/kernel2.cu
     └── Makefile
 ```
 

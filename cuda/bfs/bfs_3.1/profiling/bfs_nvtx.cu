@@ -47,8 +47,9 @@ struct Node
 	int no_of_edges;
 };
 
-#include "kernel.cu"
-#include "kernel2.cu"
+/* Same kernels as the timed build: shared from ../src to avoid duplicate copies */
+#include "../src/kernel.cu"
+#include "../src/kernel2.cu"
 
 void BFSGraph(int argc, char** argv);
 

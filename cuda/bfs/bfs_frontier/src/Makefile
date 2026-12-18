@@ -1,8 +1,8 @@
-# Makefile for BFS NVTX Profiling (with GPU tag)
-include ../../../common/make.config
+# Makefile for the Gunrock-style frontier BFS (timed build, no NVTX)
+include ../../../../common/make.config
 
 NVCC         = $(CUDA_DIR)/bin/nvcc
-INCLUDES     = -I$(CUDA_DIR)/include -I../util
+INCLUDES     = -I$(CUDA_DIR)/include -I../../../util
 LIBS         = -L$(CUDA_DIR)/lib64
 
 # Change this to the correct gpu and corresponding SM
