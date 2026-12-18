@@ -34,13 +34,59 @@ For each benchmark, we follow a systematic pipeline:
 - **Explicit Metric Definitions:** Standardize timing (kernel-only vs. end-to-end GPU time) using NVTX ranges for consistent measurement.
 - **Profiling Pipeline:** Use Nsight Systems and Nsight Compute with automated scripts to enable reproducible end-to-end and kernel-level profiling.
 
+## Modernization Status
+
+| Benchmark | Legacy (Rodinia 3.1) | Modern version | Where |
+|---|---|---|---|
+| BFS | Harish & Narayanan vertex-parallel | Gunrock-style frontier BFS (degree buckets, direction-optimizing push/pull, bitmap visited set) | `cuda/bfs/` (this branch) |
+| KMeans | Rodinia 3.1 | Krulis & Kratochvil-style fused assign/update | Coming soon (separate branch) |
+| Huffman | PAVLE (fails fast on overflow) | Block-scan encoder + CUB gather | Coming soon (separate branch) |
+| KNN | 2-D nearest neighbor | Dense-vector exact kNN (cuBLAS GEMM + GPU top-k) | Coming soon (separate branch) |
+| HotSpot | Pyramid stencil | Tiled / temporally blocked stencil | Coming soon (separate branch) |
+
+## Repository Layout
+
+```
+cuda/                 Rodinia 3.1 CUDA benchmarks (legacy, unchanged behaviour)
+  bfs/
+    bfs_3.1/          legacy BFS: src/ (timed build) + profiling/ (NVTX build)
+    bfs_frontier/     modern Gunrock-style BFS: src/ + profiling/ (NVTX build)
+    script/           profiling.sh (Nsight Systems + Nsight Compute driver)
+  cuda_unused/        benchmarks not currently maintained (backprop, dwt2d, heartwall, leukocyte, srad)
+openmp/, opencl/      Rodinia 3.1 OpenMP and OpenCL versions (legacy)
+data/                 inputs and generators (large inputs live on Box, see links above)
+  bfs/rmat_graphs/    PaRMAT RMAT generator + CSR converter (sparse EF=8, dense EF=64)
+  bfs/dataset_graphs/ SNAP / DIMACS-10 / Network Repository converters
+  bfs/legacy_graphs/  original Rodinia random-graph generator
+common/               shared make.config (set CUDA_DIR here)
+```
+
+Build outputs (executables, `*.o`, `*.out`) are not committed; each benchmark's
+`Makefile` rebuilds them. Data-generator scripts build their generator on first run.
+
+### Quick start (BFS)
+
+```bash
+# 1. Point common/make.config at your CUDA install (CUDA_DIR)
+# 2. Build the timed and the NVTX-instrumented binaries (pick your GPU/arch)
+make -C cuda/bfs/bfs_3.1/src
+make -C cuda/bfs/bfs_frontier/src       GPU=a100 ARCH=sm_80
+make -C cuda/bfs/bfs_frontier/profiling GPU=a100 ARCH=sm_80
+# 3. Generate (or download) a graph and run
+(cd data/bfs/rmat_graphs && ./rmat_gen_sparse.sh)
+./cuda/bfs/bfs_frontier/src/bfs_gunrock_a100.out data/bfs/rmat_graphs/graph1M_sparse.txt
+# 4. Profile with Nsight Systems / Compute
+BFS_IMPL=bfs_frontier GPU_TAG=a100 DATASET_PATH=... ./cuda/bfs/script/profiling.sh
+```
+
 ## Tools & Environment
 - **GPUs:** RTX 6000 (Turing), A100 (Ampere), H100 (Hopper).
 - **Software:** GPGPU-Sim, CUDA 12.8, Nsight Systems 2024.4, Nsight Compute 2024.4
 - **Infrastructure:** UVA Computer Science GPU Servers
 
 ## Future Work
-- Extend modernization pipeline to additional Rodinia benchmarks (SRAD, Hotspot, LUD)
+- Publish the modernized KMeans, Huffman, KNN and HotSpot code (described in the Part II report)
+- Extend modernization pipeline to additional Rodinia benchmarks (SRAD, LUD)
 - Validate trends in GPU simulators (GPGPU-Sim)
 - Explore multi-GPU configurations
 - Add automated result aggregation and reproducibility checks
