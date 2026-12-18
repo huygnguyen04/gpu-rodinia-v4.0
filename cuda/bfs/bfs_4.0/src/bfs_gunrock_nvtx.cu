@@ -1,7 +1,8 @@
-// Compile: make ARCH=sm_80 GPU=a100   (see Makefile; or nvcc -O3 -arch=sm_80 bfs_gunrock.cu)
-// Run:     ./bfs_gunrock_a100.out <rodinia_csr_graph.txt>
+// Build: make nvtx   (NVTX3 is header-only; no -lnvToolsExt needed)
+// Run:   ./bfs_nvtx <rodinia_csr_graph.txt>
 
 #include <cuda_runtime.h>
+#include <nvtx3/nvToolsExt.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -16,6 +17,16 @@
 #define CUDA_CHECK(x) do { cudaError_t e=(x); if (e!=cudaSuccess){ \
   fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); \
   std::exit(1);} } while(0)
+
+// NVTX Color definitions for different phases
+#define NVTX_COLOR_RED    0xFFFF0000
+#define NVTX_COLOR_GREEN  0xFF00FF00
+#define NVTX_COLOR_BLUE   0xFF0000FF
+#define NVTX_COLOR_YELLOW 0xFFFFFF00
+#define NVTX_COLOR_CYAN   0xFF00FFFF
+#define NVTX_COLOR_MAGENTA 0xFFFF00FF
+#define NVTX_COLOR_ORANGE 0xFFFFA500
+#define NVTX_COLOR_PURPLE 0xFF800080
 
 static constexpr int   TPB   = 512;      // threads per block
 static constexpr float ALPHA = 15.0f;    // Ligra heuristic params
@@ -457,27 +468,49 @@ static inline int blocks_for(long long work_items, int tpb, int max_blocks) {
 
 // ---------------- Main ----------------
 int main(int argc, char** argv) {
+    nvtxEventAttributes_t eventAttrib = {0};
+    eventAttrib.version = NVTX_VERSION;
+    eventAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+    eventAttrib.colorType = NVTX_COLOR_ARGB;
+    eventAttrib.color = NVTX_COLOR_BLUE;
+    eventAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+    eventAttrib.message.ascii = "BFS Main Program";
+    nvtxRangePushEx(&eventAttrib);
+
     if (argc != 2) {
         std::fprintf(stderr,"Usage: %s <rodinia_csr_graph.txt>\n", argv[0]);
+        nvtxRangePop();
         return 0;
     }
 
-    std::printf("Reading graph file...\n");
+    // File I/O Phase
+    eventAttrib.color = NVTX_COLOR_GREEN;
+    eventAttrib.message.ascii = "File I/O - Reading Graph";
+    nvtxRangePushEx(&eventAttrib);
+
     CSR G = read_rodinia_csr_or_die(argv[1]);
     int transpose_edges = G.row_off_T[G.n];
     std::printf("Graph |V|=%d |E|=%d (transpose E=%d) source=%d\n",
                 G.n, G.m, transpose_edges, G.src);
 
+    nvtxRangePop(); // End File I/O
+
     // Device props for launch sizing
     cudaDeviceProp prop{}; CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     const int MAX_BLOCKS = std::max(1, prop.multiProcessorCount * 8);
 
-    // Allocate pinned memory for distance array
-    std::printf("Allocating host memory...\n");
+    // Host Memory Allocation & Initialization Phase (Pinned Memory)
+    eventAttrib.color = NVTX_COLOR_YELLOW;
+    eventAttrib.message.ascii = "Host Memory Setup (Pinned)";
+    nvtxRangePushEx(&eventAttrib);
+
+    // Allocate pinned memory for distance array and bitset
     int* h_dist = nullptr;
     cudaError_t err = cudaMallocHost(&h_dist, sizeof(int) * G.n);
     if (err != cudaSuccess) {
         std::fprintf(stderr, "cudaMallocHost failed for h_dist: %s\n", cudaGetErrorString(err));
+        nvtxRangePop();
+        nvtxRangePop();
         return 1;
     }
     
@@ -487,8 +520,14 @@ int main(int argc, char** argv) {
     
     int bit_words = (G.n + 31) / 32;
 
-    // GPU memory allocation
-    std::printf("Allocating device memory...\n");
+    nvtxRangePop(); // End Host Memory Setup
+
+    // GPU Memory Allocation Phase
+    eventAttrib.color = NVTX_COLOR_RED;
+    eventAttrib.message.ascii = "GPU Memory Allocation";
+    nvtxRangePushEx(&eventAttrib);
+
+    // device allocations
     int *d_row_out=nullptr, *d_col_out=nullptr, *d_row_in=nullptr, *d_col_in=nullptr;
     int *d_frontier=nullptr, *d_next_frontier=nullptr;
     int *d_fsz=nullptr, *d_nfsz=nullptr;
@@ -524,53 +563,90 @@ int main(int argc, char** argv) {
 
     CUDA_CHECK(cudaMalloc(&d_sum, sizeof(unsigned long long)));
 
-    // Transfer data to device (async with streams)
-    std::printf("Transferring data to device...\n");
+    nvtxRangePop(); // End GPU Memory Allocation
+
+    // Host to Device Memory Transfer Phase (Async with Streams)
+    eventAttrib.color = NVTX_COLOR_CYAN;
+    eventAttrib.message.ascii = "Async Host to Device Memory Transfer";
+    nvtxRangePushEx(&eventAttrib);
+
+    // Create CUDA streams for overlapping transfers
     cudaStream_t stream1, stream2, stream3;
     CUDA_CHECK(cudaStreamCreate(&stream1));
     CUDA_CHECK(cudaStreamCreate(&stream2));
     CUDA_CHECK(cudaStreamCreate(&stream3));
 
+    // Stream 1: OUT-graph (row offsets + column indices) - data already in pinned memory
     CUDA_CHECK(cudaMemcpyAsync(d_row_out, G.row_off, sizeof(int)*(G.n+1), cudaMemcpyHostToDevice, stream1));
     CUDA_CHECK(cudaMemcpyAsync(d_col_out, G.col_idx, sizeof(int)*G.m, cudaMemcpyHostToDevice, stream1));
 
+    // Stream 2: IN-graph (transpose - row offsets + column indices) - data already in pinned memory
     CUDA_CHECK(cudaMemcpyAsync(d_row_in, G.row_off_T, sizeof(int)*(G.n+1), cudaMemcpyHostToDevice, stream2));
     CUDA_CHECK(cudaMemcpyAsync(d_col_in, G.col_idx_T, sizeof(int)*transpose_edges, cudaMemcpyHostToDevice, stream2));
 
+    // Stream 3: Distance array and initialization memsets
     CUDA_CHECK(cudaMemcpyAsync(d_dist, h_dist, sizeof(int)*G.n, cudaMemcpyHostToDevice, stream3));
     CUDA_CHECK(cudaMemsetAsync(d_visited, 0, sizeof(uint32_t)*bit_words, stream3));
     CUDA_CHECK(cudaMemsetAsync(d_epoch, 0, sizeof(uint32_t)*G.n, stream3));
     CUDA_CHECK(cudaMemsetAsync(d_nfsz, 0, sizeof(int), stream3));
 
+    // Synchronize all streams
     CUDA_CHECK(cudaStreamSynchronize(stream1));
     CUDA_CHECK(cudaStreamSynchronize(stream2));
     CUDA_CHECK(cudaStreamSynchronize(stream3));
 
+    // Destroy streams
     CUDA_CHECK(cudaStreamDestroy(stream1));
     CUDA_CHECK(cudaStreamDestroy(stream2));
     CUDA_CHECK(cudaStreamDestroy(stream3));
 
-    // Initialize BFS
-    std::printf("Initializing BFS...\n");
+    nvtxRangePop(); // End H2D Transfer
+
+    // Initialization Phase
+    eventAttrib.color = NVTX_COLOR_PURPLE;
+    eventAttrib.message.ascii = "BFS Initialization";
+    nvtxRangePushEx(&eventAttrib);
+
+    // mark source visited
     {
         std::vector<uint32_t> vb(bit_words, 0);
         vb[G.src >> 5] |= (1u << (G.src & 31));
         CUDA_CHECK(cudaMemcpy(d_visited, vb.data(), sizeof(uint32_t)*bit_words, cudaMemcpyHostToDevice));
     }
 
+    // init frontier
     init_frontier<<<1,1>>>(d_frontier, d_fsz, G.src);
     CUDA_CHECK(cudaDeviceSynchronize());
 
-    // BFS main loop
-    std::printf("Running BFS...\n");
+    nvtxRangePop(); // End Initialization
+
+    // BFS Kernel Execution Phase
+    eventAttrib.color = NVTX_COLOR_ORANGE;
+    eventAttrib.message.ascii = "BFS Kernel Execution Loop";
+    nvtxRangePushEx(&eventAttrib);
+
     int level=0, iters=0, h_fsz=1;
     bool in_pull = false;
     uint32_t epoch = 1;
     unsigned long long visited_edges = 0ull;
 
     while (true) {
+        // Mark each iteration
+        char iteration_msg[64];
+        sprintf(iteration_msg, "BFS Iteration %d", iters);
+        nvtxEventAttributes_t iterAttrib = {0};
+        iterAttrib.version = NVTX_VERSION;
+        iterAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+        iterAttrib.colorType = NVTX_COLOR_ARGB;
+        iterAttrib.color = NVTX_COLOR_MAGENTA;
+        iterAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+        iterAttrib.message.ascii = iteration_msg;
+        nvtxRangePushEx(&iterAttrib);
         CUDA_CHECK(cudaMemcpy(&h_fsz, d_fsz, sizeof(int), cudaMemcpyDeviceToHost));
-        if (h_fsz == 0) break;
+        if (h_fsz == 0) {
+            nvtxRangePop(); // End iteration
+            break;
+        }
 
         // Compute scout_count = sum of degrees of current frontier
         CUDA_CHECK(cudaMemset(d_sum, 0, sizeof(unsigned long long)));
@@ -591,7 +667,15 @@ int main(int argc, char** argv) {
         CUDA_CHECK(cudaMemset(d_nfsz, 0, sizeof(int)));
 
         if (in_pull) {
-            // PULL phase
+            nvtxEventAttributes_t pullAttrib = {0};
+            pullAttrib.version = NVTX_VERSION;
+            pullAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+            pullAttrib.colorType = NVTX_COLOR_ARGB;
+            pullAttrib.color = NVTX_COLOR_BLUE;
+            pullAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+            pullAttrib.message.ascii = "PULL Phase";
+            nvtxRangePushEx(&pullAttrib);
+            // Epoch-mark current frontier (no memset)
             if (++epoch == 0u) { // rare wrap-around
                 CUDA_CHECK(cudaMemset(d_epoch, 0, sizeof(uint32_t)*G.n));
                 epoch = 1;
@@ -600,6 +684,7 @@ int main(int argc, char** argv) {
                 int blocks = blocks_for(h_fsz, TPB, MAX_BLOCKS);
                 mark_frontier_epoch<<<blocks, TPB>>>(d_frontier, h_fsz, d_epoch, epoch);
             }
+            // Pull on IN-edges
             {
                 int blocks = blocks_for(G.n, TPB, MAX_BLOCKS);
                 bfs_pull_kernel<<<blocks, TPB>>>(
@@ -610,8 +695,17 @@ int main(int argc, char** argv) {
                     d_dist, G.n, level
                 );
             }
+            nvtxRangePop(); // End PULL Phase
         } else {
-            // PUSH phase: bucket by degree
+            nvtxEventAttributes_t pushAttrib = {0};
+            pushAttrib.version = NVTX_VERSION;
+            pushAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+            pushAttrib.colorType = NVTX_COLOR_ARGB;
+            pushAttrib.color = NVTX_COLOR_GREEN;
+            pushAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+            pushAttrib.message.ascii = "PUSH Phase";
+            nvtxRangePushEx(&pushAttrib);
+            // PUSH: bucket by degree
             CUDA_CHECK(cudaMemset(d_smallN, 0, sizeof(int)));
             CUDA_CHECK(cudaMemset(d_medN,   0, sizeof(int)));
             CUDA_CHECK(cudaMemset(d_largeN, 0, sizeof(int)));
@@ -628,33 +722,59 @@ int main(int argc, char** argv) {
             CUDA_CHECK(cudaMemcpy(&h_medN,   d_medN,   sizeof(int), cudaMemcpyDeviceToHost));
             CUDA_CHECK(cudaMemcpy(&h_largeN, d_largeN, sizeof(int), cudaMemcpyDeviceToHost));
 
-            // Small bucket
+            // Small
             if (h_smallN > 0) {
+                nvtxEventAttributes_t smallAttrib = {0};
+                smallAttrib.version = NVTX_VERSION;
+                smallAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+                smallAttrib.colorType = NVTX_COLOR_ARGB;
+                smallAttrib.color = NVTX_COLOR_CYAN;
+                smallAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+                smallAttrib.message.ascii = "Push Small Kernel";
+                nvtxRangePushEx(&smallAttrib);
                 int blocks = blocks_for(h_smallN, TPB, MAX_BLOCKS);
                 bfs_push_small<<<blocks, TPB>>>(
                     d_row_out, d_col_out, d_smallQ, d_smallN,
                     d_next_frontier, d_nfsz, d_visited, d_dist, level
                 );
+                nvtxRangePop();
             }
-            
-            // Medium bucket
+            // Medium: launch an occupancy-friendly grid; kernel grid-strides over WARPS
             if (h_medN > 0) {
-                int threads = TPB;
+                nvtxEventAttributes_t medAttrib = {0};
+                medAttrib.version = NVTX_VERSION;
+                medAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+                medAttrib.colorType = NVTX_COLOR_ARGB;
+                medAttrib.color = NVTX_COLOR_YELLOW;
+                medAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+                medAttrib.message.ascii = "Push Medium Kernel";
+                nvtxRangePushEx(&medAttrib);
+                int threads = TPB;                 // multiple warps per block
                 int blocks  = std::min(MAX_BLOCKS, std::max(1, prop.multiProcessorCount*6));
                 bfs_push_medium<<<blocks, threads>>>(
                     d_row_out, d_col_out, d_medQ, d_medN,
                     d_next_frontier, d_nfsz, d_visited, d_dist, level
                 );
+                nvtxRangePop();
             }
-            
-            // Large bucket
+            // Large: launch an occupancy-friendly grid; kernel grid-strides over CTAs
             if (h_largeN > 0) {
+                nvtxEventAttributes_t largeAttrib = {0};
+                largeAttrib.version = NVTX_VERSION;
+                largeAttrib.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+                largeAttrib.colorType = NVTX_COLOR_ARGB;
+                largeAttrib.color = NVTX_COLOR_PURPLE;
+                largeAttrib.messageType = NVTX_MESSAGE_TYPE_ASCII;
+                largeAttrib.message.ascii = "Push Large Kernel";
+                nvtxRangePushEx(&largeAttrib);
                 int blocks = std::min(MAX_BLOCKS, std::max(1, prop.multiProcessorCount*6));
                 bfs_push_large<<<blocks, TPB>>>(
                     d_row_out, d_col_out, d_largeQ, d_largeN,
                     d_next_frontier, d_nfsz, d_visited, d_dist, level
                 );
+                nvtxRangePop();
             }
+            nvtxRangePop(); // End PUSH Phase
         }
 
         // Update visited_edges by summing degrees of the NEXT frontier
@@ -669,29 +789,43 @@ int main(int argc, char** argv) {
             visited_edges += add;
         }
 
-        // Prepare next iteration
+        // prepare next iter
         CUDA_CHECK(cudaMemcpy(d_fsz, d_nfsz, sizeof(int), cudaMemcpyDeviceToDevice));
         std::swap(d_frontier, d_next_frontier);
         ++level; ++iters;
         
-        if (iters > G.n) { 
-            fprintf(stderr,"[warn] iterations > |V|; break\n"); 
-            break; 
-        }
+        nvtxRangePop(); // End iteration
+        
+        if (iters > G.n) { fprintf(stderr,"[warn] iterations > |V|; break\n"); break; }
     }
 
-    std::printf("BFS complete. Levels=%d, iters=%d (%s)\n", 
-                level, iters, "direction-optimized");
+    nvtxRangePop(); // End BFS Kernel Execution
+
+    // Device to Host Memory Transfer Phase
+    eventAttrib.color = NVTX_COLOR_CYAN;
+    eventAttrib.message.ascii = "Device to Host Memory Transfer";
+    nvtxRangePushEx(&eventAttrib);
 
     // Copy result back
-    std::printf("Copying results back...\n");
     CUDA_CHECK(cudaMemcpy(h_dist, d_dist, sizeof(int)*G.n, cudaMemcpyDeviceToHost));
 
-    // Write results
-    write_result("result_gunrock.txt", h_dist, G.n);
+    nvtxRangePop(); // End D2H Transfer
 
-    // Cleanup
-    std::printf("Cleaning up...\n");
+    // Result Output Phase
+    eventAttrib.color = NVTX_COLOR_GREEN;
+    eventAttrib.message.ascii = "Result Output to File";
+    nvtxRangePushEx(&eventAttrib);
+
+    write_result("result_gunrock_style.txt", h_dist, G.n);
+
+    nvtxRangePop(); // End Result Output
+
+    // Memory Cleanup Phase
+    eventAttrib.color = NVTX_COLOR_RED;
+    eventAttrib.message.ascii = "Memory Cleanup";
+    nvtxRangePushEx(&eventAttrib);
+
+    // Free device memory
     cudaFree(d_row_out); cudaFree(d_col_out); cudaFree(d_row_in); cudaFree(d_col_in);
     cudaFree(d_frontier); cudaFree(d_next_frontier);
     cudaFree(d_fsz); cudaFree(d_nfsz);
@@ -700,9 +834,14 @@ int main(int argc, char** argv) {
     cudaFree(d_smallN); cudaFree(d_medN); cudaFree(d_largeN);
     cudaFree(d_sum);
 
+    // Free pinned host memory
     cudaFreeHost(h_dist);
+    // G's memory (row_off, col_idx, row_off_T, col_idx_T) freed by destructor
 
-    std::printf("Done.\n");
+    nvtxRangePop(); // End Memory Cleanup
+
+    std::printf("BFS done. Levels=%d, iters=%d (%s)\n", level, iters, "direction-optimized");
+
+    nvtxRangePop(); // End BFS Main Program
     return 0;
 }
-

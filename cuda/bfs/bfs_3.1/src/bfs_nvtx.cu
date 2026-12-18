@@ -48,8 +48,8 @@ struct Node
 };
 
 /* Same kernels as the timed build: shared from ../src to avoid duplicate copies */
-#include "../src/kernel.cu"
-#include "../src/kernel2.cu"
+#include "kernel.cu"
+#include "kernel2.cu"
 
 void BFSGraph(int argc, char** argv);
 

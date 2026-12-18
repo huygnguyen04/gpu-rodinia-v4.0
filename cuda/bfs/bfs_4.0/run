@@ -1,0 +1,10 @@
+#!/bin/bash
+# Usage: ./run [graph_file]
+HERE=$(cd "$(dirname "$0")" && pwd)
+GRAPH=${1:-$HERE/../../../data/datasets/bfs/graph64k.txt}
+if [ ! -f "$GRAPH" ]; then
+    echo "Graph not found: $GRAPH"
+    echo "Create the small test graphs with: bash data/generators/bfs/random/generate.sh"
+    exit 1
+fi
+"$HERE/bfs" "$GRAPH"
