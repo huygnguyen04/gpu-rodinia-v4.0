@@ -54,7 +54,13 @@ NUM_RUNS="${NUM_RUNS:-5}"
 # ============================================================================
 
 PROFILING_DIR="${RODINIA_ROOT}/cuda/bfs/${BFS_IMPL}/profiling"
-EXECUTABLE="${PROFILING_DIR}/bfs_nvtx_${GPU_TAG}.out"
+# Binary names come from each profiling/Makefile:
+#   bfs_3.1      -> bfs_nvtx_<GPU>.out
+#   bfs_frontier -> bfs_gunrock_nvtx_<GPU>.out
+case "$BFS_IMPL" in
+    bfs_frontier) EXECUTABLE="${PROFILING_DIR}/bfs_gunrock_nvtx_${GPU_TAG}.out" ;;
+    *)            EXECUTABLE="${PROFILING_DIR}/bfs_nvtx_${GPU_TAG}.out" ;;
+esac
 
 # Extract dataset name for tagging
 DATASET_NAME=$(basename "$DATASET_PATH" .txt)
