@@ -36,48 +36,67 @@ For each benchmark, we follow a systematic pipeline:
 
 ## Modernization Status
 
-| Benchmark | Legacy (Rodinia 3.1) | Modern version | Where |
-|---|---|---|---|
-| BFS | Harish & Narayanan vertex-parallel | Gunrock-style frontier BFS (degree buckets, direction-optimizing push/pull, bitmap visited set) | `cuda/bfs/` (this branch) |
-| KMeans | Rodinia 3.1 | Krulis & Kratochvil-style fused assign/update | Coming soon (separate branch) |
-| Huffman | PAVLE (fails fast on overflow) | Block-scan encoder + CUB gather | Coming soon (separate branch) |
-| KNN | 2-D nearest neighbor | Dense-vector exact kNN (cuBLAS GEMM + GPU top-k) | Coming soon (separate branch) |
-| HotSpot | Pyramid stencil | Tiled / temporally blocked stencil | Coming soon (separate branch) |
+Each modernized benchmark has two versions: `_3.1` is the original Rodinia code, `_4.0` the new one.
+
+| Benchmark | 3.1 (original) | 4.0 (modern) |
+|---|---|---|
+| [BFS](cuda/bfs) | Vertex-parallel search (Harish & Narayanan) | Gunrock-style frontier search: degree buckets, push/pull, bitmap of visited nodes |
+| [KMeans](cuda/kmeans) | GPU assignment, CPU centroid update. `kmeans_large` accepts wide data | Everything on the GPU: register-cached, fused kernel after Krulis & Kratochvil, CUDA Graph |
+| [Huffman](cuda/huffman) | PAVLE encoder with a fixed buffer per block | Block-level encoder with a CUB prefix scan, works for every input distribution |
+| [KNN](cuda/nn) | 2-D points, one query, selection on the CPU | Dense vectors, many queries, cuBLAS distances, top-k on the GPU |
+| [HotSpot](cuda/hotspot) | Pyramid stencil | 32x32 tiles, compile-time temporal blocking, optional persistent kernel |
 
 ## Repository Layout
 
 ```
-cuda/                 Rodinia 3.1 CUDA benchmarks (legacy, unchanged behaviour)
-  bfs/
-    bfs_3.1/          legacy BFS: src/ (timed build) + profiling/ (NVTX build)
-    bfs_frontier/     modern Gunrock-style BFS: src/ + profiling/ (NVTX build)
-    script/           profiling.sh (Nsight Systems + Nsight Compute driver)
-  cuda_unused/        benchmarks not currently maintained (backprop, dwt2d, heartwall, leukocyte, srad)
-openmp/, opencl/      Rodinia 3.1 OpenMP and OpenCL versions (legacy)
-data/                 inputs and generators (large inputs live on Box, see links above)
-  bfs/rmat_graphs/    PaRMAT RMAT generator + CSR converter (sparse EF=8, dense EF=64)
-  bfs/dataset_graphs/ SNAP / DIMACS-10 / Network Repository converters
-  bfs/legacy_graphs/  original Rodinia random-graph generator
-common/               shared make.config (set CUDA_DIR here)
+cuda/
+  bfs/  kmeans/  huffman/  nn/  hotspot/     modernized benchmarks, each with
+    <name>_3.1/                              the original version
+    <name>_4.0/                              the modern version
+      Makefile  run  README.md  src/
+  b+tree/  cfd/  lud/  nw/ ...               Rodinia 3.1 benchmarks, not modernized yet
+  cuda_unused/                               benchmarks that are not maintained
+data/
+  generators/<name>/                         scripts that make inputs
+  datasets/<name>/                           the inputs
+profiling/                                   Nsight scripts, analysis and correctness checks
+results/<name>/                              measurements and plots
+docs/                                        reports and design notes
+common/make.config                           compiler settings shared by all Makefiles
+openmp/  opencl/                             Rodinia 3.1 OpenMP and OpenCL versions
 ```
 
-Build outputs (executables, `*.o`, `*.out`) are not committed; each benchmark's
-`Makefile` rebuilds them. Data-generator scripts build their generator on first run.
+## Quick Start
 
-### Quick start (BFS)
+You need an NVIDIA GPU, the CUDA Toolkit, `make`, `g++` and Python 3 on Linux. The Makefiles find
+CUDA and your GPU by themselves.
 
 ```bash
-# 1. Point common/make.config at your CUDA install (CUDA_DIR)
-# 2. Build the timed and the NVTX-instrumented binaries (pick your GPU/arch)
-make -C cuda/bfs/bfs_3.1/src
-make -C cuda/bfs/bfs_frontier/src       GPU=a100 ARCH=sm_80
-make -C cuda/bfs/bfs_frontier/profiling GPU=a100 ARCH=sm_80
-# 3. Generate (or download) a graph and run
-(cd data/bfs/rmat_graphs && ./rmat_gen_sparse.sh)
-./cuda/bfs/bfs_frontier/src/bfs_gunrock_a100.out data/bfs/rmat_graphs/graph1M_sparse.txt
-# 4. Profile with Nsight Systems / Compute
-BFS_IMPL=bfs_frontier GPU_TAG=a100 DATASET_PATH=... ./cuda/bfs/script/profiling.sh
+# Build and run one version with a small input
+cd cuda/kmeans/kmeans_4.0
+make
+./run
 ```
+
+The other benchmarks work the same way. BFS needs a graph first:
+
+```bash
+bash data/generators/bfs/random/generate.sh 64k
+```
+
+If CUDA is not on your `PATH`, or you build for another GPU:
+
+```bash
+make CUDA_DIR=/opt/cuda ARCH=sm_90
+```
+
+| I want to | Go to |
+|---|---|
+| Know the options of a benchmark | the `README.md` in its folder |
+| Make or download larger inputs | [data/README.md](data/README.md) |
+| Profile both versions with Nsight | [profiling/README.md](profiling/README.md) |
+| See the measurements so far | [results/README.md](results/README.md) |
+| Read about the design | [docs/README.md](docs/README.md) |
 
 ## Tools & Environment
 - **GPUs:** RTX 6000 (Turing), A100 (Ampere), H100 (Hopper).
@@ -85,11 +104,11 @@ BFS_IMPL=bfs_frontier GPU_TAG=a100 DATASET_PATH=... ./cuda/bfs/script/profiling.
 - **Infrastructure:** UVA Computer Science GPU Servers
 
 ## Future Work
-- Publish the modernized KMeans, Huffman, KNN and HotSpot code (described in the Part II report)
+- Publish the large KMeans, Huffman, KNN and HotSpot datasets
+- Add KNN and HotSpot measurements to `results/`
 - Extend modernization pipeline to additional Rodinia benchmarks (SRAD, LUD)
 - Validate trends in GPU simulators (GPGPU-Sim)
 - Explore multi-GPU configurations
-- Add automated result aggregation and reproducibility checks
 - Add microbenchmarks to isolate and study specific GPU architectural features
 
 ## Acknowledgments
