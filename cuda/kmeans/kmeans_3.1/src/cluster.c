@@ -94,7 +94,7 @@ int cluster(int      npoints,				/* number of data points */
 {    
 	int		nclusters;						/* number of clusters k */	
 	int		index =0;						/* number of iteration to reach the best RMSE */
-	int		rmse;							/* RMSE for each clustering */
+	float		rmse;							/* RMSE for each clustering */
     int    *membership;						/* which cluster a data point belongs to */
     float **tmp_cluster_centres;			/* hold coordinates of cluster centers */
 	int		i;
@@ -153,4 +153,5 @@ int cluster(int      npoints,				/* number of data points */
 
     return index;
 }
+
 

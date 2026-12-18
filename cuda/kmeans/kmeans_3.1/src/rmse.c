@@ -70,12 +70,13 @@ float rms_err	(float **feature,         /* [npoints][nfeatures] */
     float  sum_euclid = 0.0;		/* sum of Euclidean distance squares */
     float  ret;						/* return value */
     
-    /* calculate and sum the sqaure of euclidean distance*/	
+    /* calculate and sum the square of euclidean distance */
     #pragma omp parallel for \
                 shared(feature,cluster_centres) \
                 firstprivate(npoints,nfeatures,nclusters) \
                 private(i, nearest_cluster_index) \
-                schedule (static)	
+                reduction(+:sum_euclid) \
+                schedule(static)	
     for (i=0; i<npoints; i++) {
         nearest_cluster_index = find_nearest_point(feature[i], 
 													nfeatures, 

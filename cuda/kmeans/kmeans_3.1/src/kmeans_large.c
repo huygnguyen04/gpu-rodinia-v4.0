@@ -76,7 +76,9 @@
 #include <limits.h>
 #include <math.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <omp.h>
+#include "getopt.h"
 #include "kmeans.h"
 
 extern double wtime(void);
@@ -101,12 +103,12 @@ void usage(char *argv0) {
 
 /*---< main() >-------------------------------------------------------------*/
 int setup(int argc, char **argv) {
-		int		opt;
+	int		opt;
  extern char   *optarg;
-		char   *filename = 0;
-		float  *buf;
-		char	line[1024];
-		int		isBinaryFile = 0;
+	char   *filename = 0;
+	float  *buf;
+	char	line[65536];  // 64 KB buffer for very wide ASCII rows (e.g., 1024d+)
+	int		isBinaryFile = 0;
 
 		float	threshold = 0.001;		/* default value */
 		int		max_nclusters=5;		/* default value */
@@ -154,7 +156,9 @@ int setup(int argc, char **argv) {
     }
 
     if (filename == 0) usage(argv[0]);
-		
+	
+	printf("Debug: Starting I/O for file: %s\n", filename);
+	
 	/* ============== I/O begin ==============*/
     /* get nfeatures and npoints */
     //io_timing = omp_get_wtime();
@@ -180,37 +184,61 @@ int setup(int argc, char **argv) {
     }
     else {
         FILE *infile;
+        printf("Debug: Opening file in ASCII mode...\n");
         if ((infile = fopen(filename, "r")) == NULL) {
             fprintf(stderr, "Error: no such file (%s)\n", filename);
             exit(1);
-		}		
-        while (fgets(line, 1024, infile) != NULL)
+		}
+        printf("Debug: Counting lines...\n");
+        while (fgets(line, 65536, infile) != NULL)
 			if (strtok(line, " \t\n") != 0)
-                npoints++;			
+                npoints++;
+        printf("Debug: Found %d lines\n", npoints);			
         rewind(infile);
-        while (fgets(line, 1024, infile) != NULL) {
+        printf("Debug: Counting features...\n");
+        while (fgets(line, 65536, infile) != NULL) {
             if (strtok(line, " \t\n") != 0) {
                 /* ignore the id (first attribute): nfeatures = 1; */
                 while (strtok(NULL, " ,\t\n") != NULL) nfeatures++;
                 break;
             }
-        }        
+        }
+        printf("Debug: Found %d features\n", nfeatures);        
+        printf("Debug: Allocating memory for %d points x %d features...\n", npoints, nfeatures);
 
         /* allocate space for features[] and read attributes of all objects */
         buf         = (float*) malloc(npoints*nfeatures*sizeof(float));
+        if (!buf) {
+            fprintf(stderr, "Error: Failed to allocate buf (%zu bytes)\n", (size_t)npoints*nfeatures*sizeof(float));
+            exit(1);
+        }
         features    = (float**)malloc(npoints*          sizeof(float*));
+        if (!features) {
+            fprintf(stderr, "Error: Failed to allocate features array\n");
+            exit(1);
+        }
         features[0] = (float*) malloc(npoints*nfeatures*sizeof(float));
+        if (!features[0]) {
+            fprintf(stderr, "Error: Failed to allocate features data\n");
+            exit(1);
+        }
         for (i=1; i<npoints; i++)
             features[i] = features[i-1] + nfeatures;
         rewind(infile);
+        printf("Debug: Reading data...\n");
         i = 0;
-        while (fgets(line, 1024, infile) != NULL) {
-            if (strtok(line, " \t\n") == NULL) continue;            
+        while (fgets(line, 65536, infile) != NULL) {
+            if (strtok(line, " \t\n") == NULL) continue;
             for (j=0; j<nfeatures; j++) {
                 buf[i] = atof(strtok(NULL, " ,\t\n"));             
                 i++;
-            }            
+            }
+            if ((i / nfeatures) % 100 == 0) {
+                printf("Debug: Read %d points...\r", i / nfeatures);
+                fflush(stdout);
+            }
         }
+        printf("\nDebug: Finished reading %d points\n", i / nfeatures);
         fclose(infile);
     }
     //io_timing = omp_get_wtime() - io_timing;

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Usage: ./run [data_file] [extra kmeans options, e.g. -m 64 -n 64]
+HERE=$(cd "$(dirname "$0")" && pwd)
+DATA=${1:-$HERE/../../../data/datasets/kmeans/kdd_cup}
+"$HERE/kmeans" -r -o -i "$DATA" "${@:2}"

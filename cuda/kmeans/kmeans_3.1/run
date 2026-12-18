@@ -1,0 +1,6 @@
+#!/bin/bash
+# Usage: ./run [data_file] [extra kmeans options, e.g. -m 8 -n 8]
+# Set EXE=kmeans_large for more than 34 features or 32 clusters.
+HERE=$(cd "$(dirname "$0")" && pwd)
+DATA=${1:-$HERE/../../../data/datasets/kmeans/kdd_cup}
+"$HERE/${EXE:-kmeans}" -r -o -i "$DATA" "${@:2}"
