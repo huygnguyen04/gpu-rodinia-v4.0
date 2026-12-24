@@ -39,7 +39,8 @@ arguments to see every setting. Often used:
 |---|---|
 | `TOOLS=nsys` | Timing only. `ncu` replays every kernel many times and can be slow |
 | `RUNS=3` | Number of timed runs |
-| `NCU_ARGS="--launch-count 50"` | Profile only the first 50 kernel launches |
+| `NCU_ARGS="--launch-count 50"` | Profile only the first 50 kernel launches. The counters then say nothing about the rest |
+| `SOURCES=1` | Number of BFS searches (default: 64 with nsys, 1 with ncu). Use few for road networks, they have thousands of levels |
 | `K=64` | Clusters (kmeans) or neighbours (nn) |
 
 Raw output goes to `results/<benchmark>/raw/<dataset>/<gpu>/<version>/`, which git ignores. The
@@ -69,7 +70,7 @@ python3 profiling/validate/compare_kmeans.py cuda/kmeans/kmeans_3.1/kmeans \
         cuda/kmeans/kmeans_4.0/kmeans data/datasets/kmeans/kdd_cup -m 10 -n 10 -r
 python3 profiling/validate/compare_hotspot.py output_3.1.out output_4.0.out
 python3 profiling/validate/compare_nn.py          # needs the converted vectors, see data/generators/nn
-cmp result.txt result_gunrock.txt                 # BFS
+cuda/bfs/bfs_4.0/bfs graph.txt -check             # BFS, the same for bfs_3.1
 ```
 
 Huffman 4.0 checks itself against a CPU encoder in every run.

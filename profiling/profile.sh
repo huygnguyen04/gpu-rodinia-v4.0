@@ -4,7 +4,7 @@
 # Usage: profile.sh <benchmark> <3.1|4.0|both> [dataset]
 #
 #   benchmark   dataset                                   settings
-#   bfs         graph file
+#   bfs         graph file                                SOURCES=64 searches (ncu: 1)
 #   kmeans      data file (text)                          K=5  number of clusters
 #   huffman     any file
 #   nn          name of a list in data/datasets/nn        K=10 neighbours
@@ -34,7 +34,7 @@ VERSION=$2
 [ "$VERSION" = both ] && VERSION="3.1 4.0"
 
 # Set NAME (dataset name used in the output path), CMD (command to profile) and,
-# if the program must start in a certain folder, RUN_DIR.  $1 = version, $2 = dataset
+# if the program must start in a certain folder, RUN_DIR.  $1 = version, $2 = dataset, $3 = tool
 set_command() {
     local bin=$ROOT/cuda/$BENCH/${BENCH}_$1 data=$2
     RUN_DIR=
@@ -42,7 +42,9 @@ set_command() {
     bfs)
         data=${data:-$DATASETS/bfs/graph1M_sparse.txt}
         NAME=$(basename "$data" .txt)
-        CMD=("$bin/bfs" "$data") ;;
+        local searches=64
+        [ "$3" = ncu ] && searches=1              # ncu runs every kernel many times
+        CMD=("$bin/bfs" "$data" -n "${SOURCES:-$searches}") ;;
     kmeans)
         data=${data:-$DATASETS/kmeans/kdd_cup}
         NAME=$(basename "$data" .txt)_k${K:-5}
@@ -94,6 +96,7 @@ for v in $VERSION; do
     mkdir -p "$OUT"
     echo "=== $BENCH $v, $NAME, $GPU ==="
     for tool in ${TOOLS:-nsys ncu}; do
+        set_command "$v" "$DATA" "$tool"
         (cd "${RUN_DIR:-$OUT}" && bash "$HERE/$tool.sh" "$OUT" "${CMD[@]}") || exit 1
     done
 done
