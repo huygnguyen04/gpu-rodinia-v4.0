@@ -1,17 +1,17 @@
-// Build: make   (or nvcc -O3 bfs_gunrock.cu -o bfs)
-// Run:   ./bfs <rodinia_csr_graph.txt>
+// Build: make
+// Run:   ./bfs <rodinia_csr_graph.txt> [-n searches] [-check]
 
 #include <cuda_runtime.h>
+#include <cooperative_groups.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
-#include <vector>
-#include <string>
-#include <fstream>
-#include <iostream>
 #include <algorithm>
 #include <limits>
+#include <vector>
+
+#include "bfs_common.h"
 
 #define CUDA_CHECK(x) do { cudaError_t e=(x); if (e!=cudaSuccess){ \
   fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); \
@@ -23,6 +23,11 @@ static constexpr float BETA  = 24.0f;
 
 static constexpr int   DEG_SMALL_MAX = 32;     // degree bucket thresholds
 static constexpr int   DEG_MED_MAX   = 1024;
+
+// A frontier up to this size is narrow: bfs_narrow_levels handles it without the host
+static constexpr int   NARROW_NODES  = 16384;
+static constexpr int   NARROW_EDGES  = 65536;
+static constexpr int   SOLO_EDGES    = 256;    // up to here, one block is faster than all of them
 
 // ---------------- Bitset helpers ----------------
 __device__ __forceinline__ bool bit_test_and_set(uint32_t* __restrict__ bits, int idx) {
@@ -37,31 +42,54 @@ __device__ __forceinline__ bool bit_is_set(const uint32_t* __restrict__ bits, in
 
 // ---------------- Kernels ----------------
 
-// frontier[0]=source; *frontier_size=1
-__global__ void init_frontier(int* frontier, int* frontier_size, int source) {
-    if (blockIdx.x==0 && threadIdx.x==0) { frontier[0]=source; *frontier_size=1; }
+// Put the source into the frontier and mark it visited
+__global__ void init_search(int* frontier, uint32_t* visited, int* dist, int source) {
+    if (blockIdx.x==0 && threadIdx.x==0) {
+        frontier[0] = source;
+        visited[source >> 5] = 1u << (source & 31);
+        dist[source] = 0;
+    }
 }
 
-// Compute sum of degrees for a frontier
-__global__ void sum_frontier_degrees(const int* __restrict__ frontier, int fsz,
-                                     const int* __restrict__ row, unsigned long long* __restrict__ out_sum) {
-    unsigned long long local = 0;
-    for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < fsz; i += blockDim.x*gridDim.x) {
-        int v = frontier[i];
-        local += (unsigned long long)(row[v+1] - row[v]);
-    }
-    atomicAdd(out_sum, local);
+// The size of the next frontier and its number of edges share one 64-bit counter: nodes in
+// the lower half, edges in the upper half. Every new node needs an atomic add to get its
+// place in the frontier anyway, so the edge count that decides between push and pull needs no
+// extra atomic or kernel, only a read of the node's degree. Both halves stay below 2^31 (a node
+// is added once), so neither can overflow.
+__device__ __forceinline__ unsigned long long add_counts(unsigned long long* next, int nodes, int edges) {
+    return atomicAdd(next, ((unsigned long long)edges << 32) | (unsigned int)nodes);
+}
+__host__ __device__ __forceinline__ int node_count(unsigned long long counts) { return (int)(uint32_t)counts; }
+__host__ __device__ __forceinline__ int edge_count(unsigned long long counts) { return (int)(counts >> 32); }
+
+// Place in the next frontier for `nodes` new nodes
+__device__ __forceinline__ int reserve(unsigned long long* next, int nodes, int edges) {
+    return node_count(add_counts(next, nodes, edges));
 }
 
-// Sum degrees for arbitrary vertex list (next frontier)
-__global__ void sum_vertices_degrees(const int* __restrict__ verts, int nverts,
-                                     const int* __restrict__ row, unsigned long long* __restrict__ out_sum) {
-    unsigned long long local = 0;
-    for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < nverts; i += blockDim.x*gridDim.x) {
-        int v = verts[i];
-        local += (unsigned long long)(row[v+1] - row[v]);
+// Add the new nodes of one warp to the next frontier with a single atomic.
+// All 32 lanes must call this; `is_new` tells which ones have a node `u` to add.
+// Returns the lanes that added one, as a bit mask.
+__device__ __forceinline__ unsigned append_warp(
+    bool is_new, int u, int lane, const int* __restrict__ row,
+    int* __restrict__ nextF, unsigned long long* __restrict__ next,
+    int* __restrict__ dist, int level)
+{
+    unsigned mask = __ballot_sync(0xFFFFFFFF, is_new);
+    if (mask == 0) return 0;
+
+    int edges = is_new ? row[u+1] - row[u] : 0;
+    for (int shift = 16; shift > 0; shift >>= 1)
+        edges += __shfl_xor_sync(0xFFFFFFFF, edges, shift);
+
+    int base = 0;
+    if (lane == 0) base = reserve(next, __popc(mask), edges);
+    base = __shfl_sync(0xFFFFFFFF, base, 0);
+    if (is_new) {
+        nextF[base + __popc(mask & ((1u << lane) - 1))] = u;
+        dist[u] = level + 1;
     }
-    atomicAdd(out_sum, local);
+    return mask;
 }
 
 // Degree bucketing: split frontier into small/med/large queues
@@ -82,7 +110,7 @@ __global__ void bucket_by_degree(const int* __restrict__ frontier, int fsz,
 __global__ void bfs_push_small(
     const int* __restrict__ row, const int* __restrict__ col,
     const int* __restrict__ smallQ, const int* __restrict__ smallN,
-    int* __restrict__ nextF, int* __restrict__ nextF_sz,
+    int* __restrict__ nextF, unsigned long long* __restrict__ next,
     uint32_t* __restrict__ visited, int* __restrict__ dist, int level)
 {
     int n = *smallN;
@@ -93,8 +121,7 @@ __global__ void bfs_push_small(
             int u = col[e];
             if (bit_test_and_set(visited, u)) {
                 dist[u] = level + 1;
-                int pos = atomicAdd(nextF_sz, 1);
-                nextF[pos] = u;
+                nextF[reserve(next, 1, row[u+1] - row[u])] = u;
             }
         }
     }
@@ -104,7 +131,7 @@ __global__ void bfs_push_small(
 __global__ void bfs_push_medium(
     const int* __restrict__ row, const int* __restrict__ col,
     const int* __restrict__ medQ, const int* __restrict__ medN,
-    int* __restrict__ nextF, int* __restrict__ nextF_sz,
+    int* __restrict__ nextF, unsigned long long* __restrict__ next,
     uint32_t* __restrict__ visited, int* __restrict__ dist, int level)
 {
     const int n = *medN;
@@ -122,24 +149,13 @@ __global__ void bfs_push_medium(
         int beg = row[v], end = row[v+1];
 
         // Loop bound is warp-uniform (all lanes share beg/end) so every lane
-        // reaches __ballot_sync/__shfl_sync with the full mask, even when the
+        // reaches append_warp with the full mask, even when the
         // degree is not a multiple of 32 (required for correctness on Volta+).
         for (int e0 = beg; e0 < end; e0 += lanes_per_warp) {
             int e = e0 + lane;
             int u = (e < end) ? col[e] : -1;
             bool is_new = (u >= 0) && bit_test_and_set(visited, u);
-            unsigned mask = __ballot_sync(0xFFFFFFFF, is_new);
-            int count = __popc(mask);
-            if (count) {
-                int base;
-                if (lane == 0) base = atomicAdd(nextF_sz, count);
-                base = __shfl_sync(0xFFFFFFFF, base, 0);
-                int offs = __popc(mask & ((1u << lane) - 1));
-                if (is_new) {
-                    nextF[base + offs] = u;
-                    dist[u] = level + 1;
-                }
-            }
+            append_warp(is_new, u, lane, row, nextF, next, dist, level);
         }
     }
 }
@@ -148,7 +164,7 @@ __global__ void bfs_push_medium(
 __global__ void bfs_push_large(
     const int* __restrict__ row, const int* __restrict__ col,
     const int* __restrict__ largeQ, const int* __restrict__ largeN,
-    int* __restrict__ nextF, int* __restrict__ nextF_sz,
+    int* __restrict__ nextF, unsigned long long* __restrict__ next,
     uint32_t* __restrict__ visited, int* __restrict__ dist, int level)
 {
     const int n = *largeN;
@@ -160,24 +176,13 @@ __global__ void bfs_push_large(
 
         // strip-mine edges across all threads in the block
         // Block-uniform trip count: every thread runs the same iterations, so
-        // each warp converges on __ballot_sync/__shfl_sync with the full mask
+        // each warp converges on append_warp with the full mask
         // even when the degree is not a multiple of blockDim.x.
         for (int e0 = beg; e0 < end; e0 += blockDim.x) {
             int e = e0 + threadIdx.x;
             int u = (e < end) ? col[e] : -1;
             bool is_new = (u >= 0) && bit_test_and_set(visited, u);
-            unsigned mask = __ballot_sync(0xFFFFFFFF, is_new);
-            int count = __popc(mask);
-            if (count) {
-                int base;
-                if (lane == 0) base = atomicAdd(nextF_sz, count);
-                base = __shfl_sync(0xFFFFFFFF, base, 0);
-                int offs = __popc(mask & ((1u << lane) - 1));
-                if (is_new) {
-                    nextF[base + offs] = u;
-                    dist[u] = level + 1;
-                }
-            }
+            append_warp(is_new, u, lane, row, nextF, next, dist, level);
         }
     }
 }
@@ -190,28 +195,136 @@ __global__ void mark_frontier_epoch(const int* __restrict__ frontier, int fsz,
     }
 }
 
-// Pull: scan unvisited v, check if any IN-neighbor is in current frontier (epoch)
+// Pull: scan unvisited v, check if any IN-neighbor is in current frontier (epoch).
+// A warp takes 32 nodes in a row, which is exactly one word of the visited bitmap. No other
+// warp touches that word, so it needs no atomics, and a word that is full is skipped at once.
 __global__ void bfs_pull_kernel(
     const int* __restrict__ row_in, const int* __restrict__ col_in,
+    const int* __restrict__ row_out,
     const uint32_t* __restrict__ epoch_arr, uint32_t epoch,
-    uint32_t* __restrict__ visited, int* __restrict__ nextF, int* __restrict__ nextF_sz,
+    uint32_t* __restrict__ visited, int* __restrict__ nextF, unsigned long long* __restrict__ next,
     int* __restrict__ dist, int num_nodes, int level)
 {
-    for (int v = blockIdx.x*blockDim.x + threadIdx.x; v < num_nodes; v += blockDim.x*gridDim.x) {
-        if (bit_is_set(visited, v)) continue;
-        int beg = row_in[v], end = row_in[v+1];
-        for (int e = beg; e < end; ++e) {
-            int pred = col_in[e];
-            if (epoch_arr[pred] == epoch) {
-                if (bit_test_and_set(visited, v)) {
-                    dist[v] = level + 1;
-                    int pos = atomicAdd(nextF_sz, 1);
-                    nextF[pos] = v;
-                }
-                break;
-            }
+    const int lane = threadIdx.x & 31;
+    for (int first = blockIdx.x*blockDim.x + threadIdx.x - lane; first < num_nodes; first += blockDim.x*gridDim.x) {
+        const uint32_t word = visited[first >> 5];
+        if (word == 0xFFFFFFFFu) continue;
+
+        const int v = first + lane;
+        bool found = false;
+        if (v < num_nodes && !((word >> lane) & 1u)) {
+            for (int e = row_in[v], end = row_in[v+1]; e < end && !found; ++e)
+                found = (epoch_arr[col_in[e]] == epoch);
+        }
+        unsigned added = append_warp(found, v, lane, row_out, nextF, next, dist, level);
+        if (lane == 0 && added) visited[first >> 5] = word | added;
+    }
+}
+
+// The state of bfs_narrow_levels, and what it tells the host when it returns
+struct NarrowState {
+    unsigned long long next;             // counts of the current frontier, see add_counts()
+    unsigned long long edges_added;      // sum of the edges of all frontiers it made
+    int levels;                          // levels it ran
+    int in_other;                        // the frontier is in `other` instead of `frontier`
+};
+
+// A frontier in which every node knows how many edges the nodes before it have. add_counts()
+// returns that number together with the node's place, so it costs no extra pass.
+struct EdgeQueue { int *nodes, *first_edge; };
+
+__device__ __forceinline__ void append(EdgeQueue q, unsigned long long* next, int u, const int* __restrict__ row) {
+    unsigned long long before = add_counts(next, 1, row[u+1] - row[u]);
+    q.nodes[node_count(before)] = u;
+    q.first_edge[node_count(before)] = edge_count(before);
+}
+
+// One thread's part of a level. The threads share the edges evenly: each takes an equal range
+// and finds the node it starts at with a binary search.
+__device__ __forceinline__ void push_edge_range(
+    const int* __restrict__ row, const int* __restrict__ col,
+    EdgeQueue cur, unsigned long long counts, EdgeQueue nxt, unsigned long long* next,
+    uint32_t* __restrict__ visited, int* __restrict__ dist, int new_dist, int thread, int threads)
+{
+    const long long edges = edge_count(counts);
+    const int from = (int)(edges * thread / threads);
+    const int to   = (int)(edges * (thread + 1) / threads);
+    if (from >= to) return;
+
+    int i = 0;                                       // last node with first_edge <= from
+    for (int hi = node_count(counts); hi - i > 1; ) {
+        int mid = (i + hi) / 2;
+        if (cur.first_edge[mid] <= from) i = mid; else hi = mid;
+    }
+    int v = cur.nodes[i], e = row[v] + (from - cur.first_edge[i]), end = row[v+1];
+    for (int k = from; k < to; ++k, ++e) {
+        while (e == end) { v = cur.nodes[++i]; e = row[v]; end = row[v+1]; }
+        int u = col[e];
+        // A plain read first: bits are only ever set, and most neighbours are visited already
+        if (!bit_is_set(visited, u) && bit_test_and_set(visited, u)) {
+            dist[u] = new_dist;
+            append(nxt, next, u, row);
         }
     }
+}
+
+// Push, many levels in one launch. Graphs such as road networks have thousands of levels with
+// few nodes each. Starting kernels and reading counters from the host then takes longer than the
+// search itself, so this kernel keeps going until the frontier is empty or no longer narrow.
+//
+// It needs a cooperative launch: all blocks run at the same time and wait for each other after
+// every level. If a level is tiny, block 0 continues alone, without waiting for the others.
+__global__ void bfs_narrow_levels(
+    const int* __restrict__ row, const int* __restrict__ col,
+    int* frontier, int* other, int* first_edge, int* other_first_edge,
+    uint32_t* __restrict__ visited, int* __restrict__ dist,
+    NarrowState* state, unsigned long long* next, int fsz, int level)
+{
+    __shared__ unsigned long long solo_next;
+    cooperative_groups::grid_group grid = cooperative_groups::this_grid();
+    const int thread  = blockIdx.x * blockDim.x + threadIdx.x;
+    const int threads = gridDim.x * blockDim.x;
+    const EdgeQueue queue[2] = { { frontier, first_edge }, { other, other_first_edge } };
+
+    // The host's frontier comes without first_edge: add its nodes once more, into `other`.
+    // The host has set *next to 0.
+    for (int i = thread; i < fsz; i += threads) append(queue[1], next, frontier[i], row);
+    grid.sync();
+
+    unsigned long long now = *(volatile unsigned long long*)next, edges_added = 0;
+    int levels = 0, q = 1;
+    grid.sync();
+
+    while (node_count(now) > 0 && node_count(now) <= NARROW_NODES && edge_count(now) <= NARROW_EDGES) {
+        if (edge_count(now) <= SOLO_EDGES) {
+            if (blockIdx.x == 0) {
+                while (node_count(now) > 0 && edge_count(now) <= SOLO_EDGES) {
+                    if (threadIdx.x == 0) solo_next = 0;
+                    __syncthreads();
+                    push_edge_range(row, col, queue[q], now, queue[q ^ 1], &solo_next,
+                                    visited, dist, level + levels + 1, threadIdx.x, blockDim.x);
+                    __syncthreads();
+                    now = solo_next;
+                    __syncthreads();
+                    edges_added += edge_count(now); ++levels; q ^= 1;
+                }
+                if (threadIdx.x == 0) *state = NarrowState{ now, edges_added, levels, q };
+            }
+            grid.sync();
+            const volatile NarrowState* s = state;
+            now = s->next; edges_added = s->edges_added; levels = s->levels; q = s->in_other;
+        } else {
+            if (thread == 0) *next = 0;
+            grid.sync();
+            push_edge_range(row, col, queue[q], now, queue[q ^ 1], next,
+                            visited, dist, level + levels + 1, thread, threads);
+            grid.sync();
+            now = *(volatile unsigned long long*)next;
+            edges_added += edge_count(now); ++levels; q ^= 1;
+        }
+        grid.sync();     // everyone has read the counts before they change again
+    }
+    if (thread == 0) *state = NarrowState{ now, edges_added, levels, q };
 }
 
 // ---------------- Host-side graph I/O & utilities ----------------
@@ -433,19 +546,6 @@ static CSR read_rodinia_csr_or_die(const char* path) {
     return G;
 }
 
-static void write_result(const char* path, const int* dist, int n) {
-    FILE* fp = fopen(path, "w");
-    if (!fp) {
-        std::fprintf(stderr, "Cannot write to %s\n", path);
-        return;
-    }
-    for (int i = 0; i < n; ++i) {
-        fprintf(fp, "%d) cost:%d\n", i, dist[i]);
-    }
-    fclose(fp);
-    std::printf("Result stored in %s\n", path);
-}
-
 // ---------------- Helpers ----------------
 static inline int blocks_for(long long work_items, int tpb, int max_blocks) {
     if (work_items <= 0) return 1;
@@ -455,254 +555,231 @@ static inline int blocks_for(long long work_items, int tpb, int max_blocks) {
     return (int)b;
 }
 
-// ---------------- Main ----------------
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr,"Usage: %s <rodinia_csr_graph.txt>\n", argv[0]);
-        return 0;
-    }
+// ---------------- One search ----------------
+// The graph and the state of a search on the GPU
+struct Device {
+    int *row_out, *col_out, *row_in, *col_in;
+    int *frontier, *next_frontier;
+    unsigned long long *next;          // nodes and edges of the next frontier, see reserve()
+    int *dist;
+    uint32_t *visited;                 // one bit per node
+    uint32_t *epoch_arr, epoch;        // nodes marked with the current epoch are in the frontier
+    int *smallQ, *medQ, *largeQ;       // the frontier split by degree
+    int *smallN, *medN, *largeN;
+    NarrowState *narrow;
+    int sm_count;
+};
 
-    std::printf("Reading graph file...\n");
-    CSR G = read_rodinia_csr_or_die(argv[1]);
-    int transpose_edges = G.row_off_T[G.n];
-    std::printf("Graph |V|=%d |E|=%d (transpose E=%d) source=%d\n",
-                G.n, G.m, transpose_edges, G.src);
-
-    // Device props for launch sizing
-    cudaDeviceProp prop{}; CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
-    const int MAX_BLOCKS = std::max(1, prop.multiProcessorCount * 8);
-
-    // Allocate pinned memory for distance array
-    std::printf("Allocating host memory...\n");
-    int* h_dist = nullptr;
-    cudaError_t err = cudaMallocHost(&h_dist, sizeof(int) * G.n);
-    if (err != cudaSuccess) {
-        std::fprintf(stderr, "cudaMallocHost failed for h_dist: %s\n", cudaGetErrorString(err));
-        return 1;
-    }
-    
-    // Initialize costs
-    for (int i = 0; i < G.n; ++i) h_dist[i] = -1;
-    h_dist[G.src] = 0;
-    
-    int bit_words = (G.n + 31) / 32;
-
-    // GPU memory allocation
-    std::printf("Allocating device memory...\n");
-    int *d_row_out=nullptr, *d_col_out=nullptr, *d_row_in=nullptr, *d_col_in=nullptr;
-    int *d_frontier=nullptr, *d_next_frontier=nullptr;
-    int *d_fsz=nullptr, *d_nfsz=nullptr;
-    int *d_dist=nullptr;
-    uint32_t *d_visited=nullptr;
-    uint32_t *d_epoch=nullptr;
-
-    // degree buckets
-    int *d_smallQ=nullptr, *d_medQ=nullptr, *d_largeQ=nullptr;
-    int *d_smallN=nullptr, *d_medN=nullptr, *d_largeN=nullptr;
-
-    // reductions
-    unsigned long long *d_sum=nullptr;
-
-    CUDA_CHECK(cudaMalloc(&d_row_out, sizeof(int)*(G.n+1)));
-    CUDA_CHECK(cudaMalloc(&d_col_out, sizeof(int)*G.m));
-    CUDA_CHECK(cudaMalloc(&d_row_in,  sizeof(int)*(G.n+1)));
-    CUDA_CHECK(cudaMalloc(&d_col_in,  sizeof(int)*transpose_edges));
-    CUDA_CHECK(cudaMalloc(&d_frontier,       sizeof(int)*G.n));
-    CUDA_CHECK(cudaMalloc(&d_next_frontier,  sizeof(int)*G.n));
-    CUDA_CHECK(cudaMalloc(&d_fsz,   sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&d_nfsz,  sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&d_dist,  sizeof(int)*G.n));
-    CUDA_CHECK(cudaMalloc(&d_visited,    sizeof(uint32_t)*bit_words));
-    CUDA_CHECK(cudaMalloc(&d_epoch,      sizeof(uint32_t)*G.n));
-
-    CUDA_CHECK(cudaMalloc(&d_smallQ, sizeof(int)*G.n));
-    CUDA_CHECK(cudaMalloc(&d_medQ,   sizeof(int)*G.n));
-    CUDA_CHECK(cudaMalloc(&d_largeQ, sizeof(int)*G.n));
-    CUDA_CHECK(cudaMalloc(&d_smallN, sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&d_medN,   sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&d_largeN, sizeof(int)));
-
-    CUDA_CHECK(cudaMalloc(&d_sum, sizeof(unsigned long long)));
-
-    // Transfer data to device (async with streams)
-    std::printf("Transferring data to device...\n");
-    cudaStream_t stream1, stream2, stream3;
-    CUDA_CHECK(cudaStreamCreate(&stream1));
-    CUDA_CHECK(cudaStreamCreate(&stream2));
-    CUDA_CHECK(cudaStreamCreate(&stream3));
-
-    CUDA_CHECK(cudaMemcpyAsync(d_row_out, G.row_off, sizeof(int)*(G.n+1), cudaMemcpyHostToDevice, stream1));
-    CUDA_CHECK(cudaMemcpyAsync(d_col_out, G.col_idx, sizeof(int)*G.m, cudaMemcpyHostToDevice, stream1));
-
-    CUDA_CHECK(cudaMemcpyAsync(d_row_in, G.row_off_T, sizeof(int)*(G.n+1), cudaMemcpyHostToDevice, stream2));
-    CUDA_CHECK(cudaMemcpyAsync(d_col_in, G.col_idx_T, sizeof(int)*transpose_edges, cudaMemcpyHostToDevice, stream2));
-
-    CUDA_CHECK(cudaMemcpyAsync(d_dist, h_dist, sizeof(int)*G.n, cudaMemcpyHostToDevice, stream3));
-    CUDA_CHECK(cudaMemsetAsync(d_visited, 0, sizeof(uint32_t)*bit_words, stream3));
-    CUDA_CHECK(cudaMemsetAsync(d_epoch, 0, sizeof(uint32_t)*G.n, stream3));
-    CUDA_CHECK(cudaMemsetAsync(d_nfsz, 0, sizeof(int), stream3));
-
-    CUDA_CHECK(cudaStreamSynchronize(stream1));
-    CUDA_CHECK(cudaStreamSynchronize(stream2));
-    CUDA_CHECK(cudaStreamSynchronize(stream3));
-
-    CUDA_CHECK(cudaStreamDestroy(stream1));
-    CUDA_CHECK(cudaStreamDestroy(stream2));
-    CUDA_CHECK(cudaStreamDestroy(stream3));
-
-    // Initialize BFS
-    std::printf("Initializing BFS...\n");
+// Run one search. Returns the number of levels.
+static int bfs(Device& d, const CSR& G, int source) {
+    const int MAX_BLOCKS = std::max(1, d.sm_count * 8);
     {
-        std::vector<uint32_t> vb(bit_words, 0);
-        vb[G.src >> 5] |= (1u << (G.src & 31));
-        CUDA_CHECK(cudaMemcpy(d_visited, vb.data(), sizeof(uint32_t)*bit_words, cudaMemcpyHostToDevice));
+        NVTX_RANGE("Reset");
+        CUDA_CHECK(cudaMemset(d.dist, 0xFF, sizeof(int)*G.n));       // -1 = not reached
+        CUDA_CHECK(cudaMemset(d.visited, 0, sizeof(uint32_t)*((G.n + 31) / 32)));
+        init_search<<<1,1>>>(d.frontier, d.visited, d.dist, source);
     }
 
-    init_frontier<<<1,1>>>(d_frontier, d_fsz, G.src);
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    // BFS main loop
-    std::printf("Running BFS...\n");
-    int level=0, iters=0, h_fsz=1;
+    int level = 0, fsz = 1;
     bool in_pull = false;
-    uint32_t epoch = 1;
+    unsigned long long frontier_edges = G.row_off[source + 1] - G.row_off[source];
     unsigned long long visited_edges = 0ull;
 
-    while (true) {
-        CUDA_CHECK(cudaMemcpy(&h_fsz, d_fsz, sizeof(int), cudaMemcpyDeviceToHost));
-        if (h_fsz == 0) break;
-
-        // Compute scout_count = sum of degrees of current frontier
-        CUDA_CHECK(cudaMemset(d_sum, 0, sizeof(unsigned long long)));
-        {
-            int blocks = blocks_for(h_fsz, TPB, MAX_BLOCKS);
-            sum_frontier_degrees<<<blocks, TPB>>>(d_frontier, h_fsz, d_row_out, d_sum);
-        }
-        unsigned long long scout_count = 0ull;
-        CUDA_CHECK(cudaMemcpy(&scout_count, d_sum, sizeof(unsigned long long), cudaMemcpyDeviceToHost));
+    while (fsz > 0) {
+        NVTX_RANGE("Level");
 
         // Decide push or pull (Ligra heuristic)
-        bool want_pull = (!in_pull) && (scout_count > (unsigned long long)((G.m - visited_edges) / ALPHA));
-        bool want_push = ( in_pull) && (h_fsz < (int)(G.n / BETA));
+        bool narrow = fsz <= NARROW_NODES && frontier_edges <= NARROW_EDGES;
+        bool want_pull = (!in_pull) && !narrow && (frontier_edges > (unsigned long long)((G.m - visited_edges) / ALPHA));
+        bool want_push = ( in_pull) && (narrow || fsz < (int)(G.n / BETA));
         if (want_pull) in_pull = true;
         else if (want_push) in_pull = false;
 
-        // Reset next frontier size
-        CUDA_CHECK(cudaMemset(d_nfsz, 0, sizeof(int)));
+        if (narrow) {
+            NVTX_RANGE("Narrow levels");
+            // The degree buckets are not in use here, so two of them hold the edge positions
+            CUDA_CHECK(cudaMemset(d.next, 0, sizeof(unsigned long long)));
+            void* args[] = { &d.row_out, &d.col_out, &d.frontier, &d.next_frontier, &d.smallQ, &d.medQ,
+                             &d.visited, &d.dist, &d.narrow, &d.next, &fsz, &level };
+            CUDA_CHECK(cudaLaunchCooperativeKernel((void*)bfs_narrow_levels, dim3(d.sm_count), dim3(TPB), args, 0, 0));
+            NarrowState r;
+            CUDA_CHECK(cudaMemcpy(&r, d.narrow, sizeof(r), cudaMemcpyDeviceToHost));
+            fsz = node_count(r.next);
+            frontier_edges = edge_count(r.next);
+            visited_edges += r.edges_added;
+            level += r.levels;
+            if (r.in_other) std::swap(d.frontier, d.next_frontier);
+            continue;
+        }
+
+        CUDA_CHECK(cudaMemset(d.next, 0, sizeof(unsigned long long)));
 
         if (in_pull) {
-            // PULL phase
-            if (++epoch == 0u) { // rare wrap-around
-                CUDA_CHECK(cudaMemset(d_epoch, 0, sizeof(uint32_t)*G.n));
-                epoch = 1;
+            NVTX_RANGE("Pull");
+            if (++d.epoch == 0u) { // rare wrap-around
+                CUDA_CHECK(cudaMemset(d.epoch_arr, 0, sizeof(uint32_t)*G.n));
+                d.epoch = 1;
             }
             {
-                int blocks = blocks_for(h_fsz, TPB, MAX_BLOCKS);
-                mark_frontier_epoch<<<blocks, TPB>>>(d_frontier, h_fsz, d_epoch, epoch);
+                int blocks = blocks_for(fsz, TPB, MAX_BLOCKS);
+                mark_frontier_epoch<<<blocks, TPB>>>(d.frontier, fsz, d.epoch_arr, d.epoch);
             }
             {
                 int blocks = blocks_for(G.n, TPB, MAX_BLOCKS);
                 bfs_pull_kernel<<<blocks, TPB>>>(
-                    d_row_in, d_col_in,
-                    d_epoch, epoch,
-                    d_visited,
-                    d_next_frontier, d_nfsz,
-                    d_dist, G.n, level
+                    d.row_in, d.col_in, d.row_out,
+                    d.epoch_arr, d.epoch,
+                    d.visited,
+                    d.next_frontier, d.next,
+                    d.dist, G.n, level
                 );
             }
         } else {
-            // PUSH phase: bucket by degree
-            CUDA_CHECK(cudaMemset(d_smallN, 0, sizeof(int)));
-            CUDA_CHECK(cudaMemset(d_medN,   0, sizeof(int)));
-            CUDA_CHECK(cudaMemset(d_largeN, 0, sizeof(int)));
+            NVTX_RANGE("Push");
+            // Bucket by degree
+            CUDA_CHECK(cudaMemset(d.smallN, 0, sizeof(int)));
+            CUDA_CHECK(cudaMemset(d.medN,   0, sizeof(int)));
+            CUDA_CHECK(cudaMemset(d.largeN, 0, sizeof(int)));
             {
-                int blocks = blocks_for(h_fsz, TPB, MAX_BLOCKS);
-                bucket_by_degree<<<blocks, TPB>>>(d_frontier, h_fsz, d_row_out,
-                                                  d_smallQ, d_medQ, d_largeQ,
-                                                  d_smallN, d_medN, d_largeN);
+                int blocks = blocks_for(fsz, TPB, MAX_BLOCKS);
+                bucket_by_degree<<<blocks, TPB>>>(d.frontier, fsz, d.row_out,
+                                                  d.smallQ, d.medQ, d.largeQ,
+                                                  d.smallN, d.medN, d.largeN);
             }
 
             // Read bucket sizes
             int h_smallN=0, h_medN=0, h_largeN=0;
-            CUDA_CHECK(cudaMemcpy(&h_smallN, d_smallN, sizeof(int), cudaMemcpyDeviceToHost));
-            CUDA_CHECK(cudaMemcpy(&h_medN,   d_medN,   sizeof(int), cudaMemcpyDeviceToHost));
-            CUDA_CHECK(cudaMemcpy(&h_largeN, d_largeN, sizeof(int), cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(&h_smallN, d.smallN, sizeof(int), cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(&h_medN,   d.medN,   sizeof(int), cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(&h_largeN, d.largeN, sizeof(int), cudaMemcpyDeviceToHost));
 
             // Small bucket
             if (h_smallN > 0) {
                 int blocks = blocks_for(h_smallN, TPB, MAX_BLOCKS);
                 bfs_push_small<<<blocks, TPB>>>(
-                    d_row_out, d_col_out, d_smallQ, d_smallN,
-                    d_next_frontier, d_nfsz, d_visited, d_dist, level
+                    d.row_out, d.col_out, d.smallQ, d.smallN,
+                    d.next_frontier, d.next, d.visited, d.dist, level
                 );
             }
-            
+
             // Medium bucket
             if (h_medN > 0) {
-                int threads = TPB;
-                int blocks  = std::min(MAX_BLOCKS, std::max(1, prop.multiProcessorCount*6));
-                bfs_push_medium<<<blocks, threads>>>(
-                    d_row_out, d_col_out, d_medQ, d_medN,
-                    d_next_frontier, d_nfsz, d_visited, d_dist, level
+                int blocks = std::min(MAX_BLOCKS, std::max(1, d.sm_count*6));
+                bfs_push_medium<<<blocks, TPB>>>(
+                    d.row_out, d.col_out, d.medQ, d.medN,
+                    d.next_frontier, d.next, d.visited, d.dist, level
                 );
             }
-            
+
             // Large bucket
             if (h_largeN > 0) {
-                int blocks = std::min(MAX_BLOCKS, std::max(1, prop.multiProcessorCount*6));
+                int blocks = std::min(MAX_BLOCKS, std::max(1, d.sm_count*6));
                 bfs_push_large<<<blocks, TPB>>>(
-                    d_row_out, d_col_out, d_largeQ, d_largeN,
-                    d_next_frontier, d_nfsz, d_visited, d_dist, level
+                    d.row_out, d.col_out, d.largeQ, d.largeN,
+                    d.next_frontier, d.next, d.visited, d.dist, level
                 );
             }
         }
 
-        // Update visited_edges by summing degrees of the NEXT frontier
-        int h_next = 0;
-        CUDA_CHECK(cudaMemcpy(&h_next, d_nfsz, sizeof(int), cudaMemcpyDeviceToHost));
-        if (h_next > 0) {
-            CUDA_CHECK(cudaMemset(d_sum, 0, sizeof(unsigned long long)));
-            int blocks = blocks_for(h_next, TPB, MAX_BLOCKS);
-            sum_vertices_degrees<<<blocks, TPB>>>(d_next_frontier, h_next, d_row_out, d_sum);
-            unsigned long long add = 0ull;
-            CUDA_CHECK(cudaMemcpy(&add, d_sum, sizeof(unsigned long long), cudaMemcpyDeviceToHost));
-            visited_edges += add;
-        }
+        // Nodes and edges of the next frontier
+        unsigned long long next = 0ull;
+        CUDA_CHECK(cudaMemcpy(&next, d.next, sizeof(unsigned long long), cudaMemcpyDeviceToHost));
+        fsz = node_count(next);
+        frontier_edges = edge_count(next);
+        visited_edges += frontier_edges;
 
-        // Prepare next iteration
-        CUDA_CHECK(cudaMemcpy(d_fsz, d_nfsz, sizeof(int), cudaMemcpyDeviceToDevice));
-        std::swap(d_frontier, d_next_frontier);
-        ++level; ++iters;
-        
-        if (iters > G.n) { 
-            fprintf(stderr,"[warn] iterations > |V|; break\n"); 
-            break; 
-        }
+        std::swap(d.frontier, d.next_frontier);
+        ++level;
     }
-
-    std::printf("BFS complete. Levels=%d, iters=%d (%s)\n", 
-                level, iters, "direction-optimized");
-
-    // Copy result back
-    std::printf("Copying results back...\n");
-    CUDA_CHECK(cudaMemcpy(h_dist, d_dist, sizeof(int)*G.n, cudaMemcpyDeviceToHost));
-
-    // Write results
-    write_result("result_gunrock.txt", h_dist, G.n);
-
-    // Cleanup
-    std::printf("Cleaning up...\n");
-    cudaFree(d_row_out); cudaFree(d_col_out); cudaFree(d_row_in); cudaFree(d_col_in);
-    cudaFree(d_frontier); cudaFree(d_next_frontier);
-    cudaFree(d_fsz); cudaFree(d_nfsz);
-    cudaFree(d_dist); cudaFree(d_visited); cudaFree(d_epoch);
-    cudaFree(d_smallQ); cudaFree(d_medQ); cudaFree(d_largeQ);
-    cudaFree(d_smallN); cudaFree(d_medN); cudaFree(d_largeN);
-    cudaFree(d_sum);
-
-    cudaFreeHost(h_dist);
-
-    std::printf("Done.\n");
-    return 0;
+    return level;
 }
 
+// ---------------- Main ----------------
+int main(int argc, char** argv) {
+    BfsOptions options = parse_bfs_options(argc, argv);
+
+    std::printf("Reading %s\n", options.graph);
+    CSR G = read_rodinia_csr_or_die(options.graph);
+    const int transpose_edges = G.row_off_T[G.n];
+    std::printf("Graph: %d nodes, %d stored edges\n", G.n, G.m);
+
+    auto neighbours = [&](int v) {
+        return Neighbours{G.col_idx + G.row_off[v], G.col_idx + G.row_off[v + 1]};
+    };
+
+    cudaDeviceProp prop{}; CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+
+    Device d{};
+    d.sm_count = prop.multiProcessorCount;
+    CUDA_CHECK(cudaMalloc(&d.row_out, sizeof(int)*(G.n+1)));
+    CUDA_CHECK(cudaMalloc(&d.col_out, sizeof(int)*G.m));
+    CUDA_CHECK(cudaMalloc(&d.row_in,  sizeof(int)*(G.n+1)));
+    CUDA_CHECK(cudaMalloc(&d.col_in,  sizeof(int)*transpose_edges));
+    CUDA_CHECK(cudaMalloc(&d.frontier,      sizeof(int)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.next_frontier, sizeof(int)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.next,      sizeof(unsigned long long)));
+    CUDA_CHECK(cudaMalloc(&d.dist,      sizeof(int)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.visited,   sizeof(uint32_t)*((G.n + 31) / 32)));
+    CUDA_CHECK(cudaMalloc(&d.epoch_arr, sizeof(uint32_t)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.smallQ, sizeof(int)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.medQ,   sizeof(int)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.largeQ, sizeof(int)*G.n));
+    CUDA_CHECK(cudaMalloc(&d.smallN, sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d.medN,   sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d.largeN, sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d.narrow, sizeof(NarrowState)));
+    CUDA_CHECK(cudaMemset(d.epoch_arr, 0, sizeof(uint32_t)*G.n));
+    int* h_dist = nullptr;
+    CUDA_CHECK(cudaMallocHost(&h_dist, sizeof(int)*G.n));
+
+    // Copy the graph and its transpose. Both are in pinned memory.
+    CUDA_CHECK(cudaDeviceSynchronize());
+    double start = now_ms();
+    {
+        NVTX_RANGE("Copy graph to GPU");
+        CUDA_CHECK(cudaMemcpy(d.row_out, G.row_off,   sizeof(int)*(G.n+1), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d.col_out, G.col_idx,   sizeof(int)*G.m, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d.row_in,  G.row_off_T, sizeof(int)*(G.n+1), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d.col_in,  G.col_idx_T, sizeof(int)*transpose_edges, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaDeviceSynchronize());
+    }
+    double graph_copy_ms = now_ms() - start;
+
+    std::vector<int> sources = pick_sources(G.n, neighbours, G.src, options.searches);
+    if (sources.size() > 1) {
+        NVTX_RANGE("Warm-up");   // not timed: CUDA loads the kernels when they first run
+        bfs(d, G, sources[0]);
+    }
+
+    BfsReport report;
+    bool correct = true;
+    for (size_t i = 0; i < sources.size(); ++i) {
+        start = now_ms();
+        int levels;
+        {
+            NVTX_RANGE("Search");
+            levels = bfs(d, G, sources[i]);
+        }
+        double searched = now_ms();
+        {
+            NVTX_RANGE("Copy result to host");
+            CUDA_CHECK(cudaMemcpy(h_dist, d.dist, sizeof(int)*G.n, cudaMemcpyDeviceToHost));
+        }
+        double copied = now_ms();
+
+        report.add(G.n, neighbours, sources[i], h_dist, levels, searched - start, copied - searched);
+        if (options.check) correct = check_distances(G.n, neighbours, sources[i], h_dist) && correct;
+        if (i == 0) write_distances("result_gunrock.txt", h_dist, G.n);
+    }
+    report.print(graph_copy_ms, sizeof(int) * (2.0*(G.n+1) + G.m + (double)transpose_edges));
+    if (options.check) std::printf("Check:                %s\n", correct ? "all distances are correct" : "FAILED");
+
+    cudaFree(d.row_out); cudaFree(d.col_out); cudaFree(d.row_in); cudaFree(d.col_in);
+    cudaFree(d.frontier); cudaFree(d.next_frontier); cudaFree(d.next);
+    cudaFree(d.dist); cudaFree(d.visited); cudaFree(d.epoch_arr);
+    cudaFree(d.smallQ); cudaFree(d.medQ); cudaFree(d.largeQ);
+    cudaFree(d.smallN); cudaFree(d.medN); cudaFree(d.largeN);
+    cudaFree(d.narrow);
+    cudaFreeHost(h_dist);
+    return correct ? 0 : 1;
+}

@@ -1,10 +1,11 @@
 #!/bin/bash
-# Usage: ./run [graph_file]
+# Usage: ./run [graph_file] [-n searches] [-check]
 HERE=$(cd "$(dirname "$0")" && pwd)
-GRAPH=${1:-$HERE/../../../data/datasets/bfs/graph64k.txt}
+GRAPH=$HERE/../../../data/datasets/bfs/graph64k.txt
+if [ -n "$1" ] && [ "${1#-}" = "$1" ]; then GRAPH=$1; shift; fi
 if [ ! -f "$GRAPH" ]; then
     echo "Graph not found: $GRAPH"
     echo "Create the small test graphs with: bash data/generators/bfs/random/generate.sh"
     exit 1
 fi
-"$HERE/bfs" "$GRAPH"
+"$HERE/bfs" "$GRAPH" "$@"

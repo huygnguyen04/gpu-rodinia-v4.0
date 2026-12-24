@@ -6,18 +6,19 @@
 
 include ../../../common/make.config
 
-NVCC_FLAGS := -O3 -lineinfo -use_fast_math -std=c++11 -arch=$(ARCH) -I../../util
+NVCC_FLAGS := -O3 -lineinfo -std=c++11 -arch=$(ARCH) -I../../util
+HEADERS    := ../../util/bfs_common.h
 
 all: bfs
 nvtx: bfs_nvtx
 
-bfs: src/bfs_gunrock.cu
+bfs: src/bfs_gunrock.cu $(HEADERS)
 	$(NVCC) $(NVCC_FLAGS) -o $@ $<
 
-bfs_nvtx: src/bfs_gunrock_nvtx.cu
-	$(NVCC) $(NVCC_FLAGS) -o $@ $<
+bfs_nvtx: src/bfs_gunrock.cu $(HEADERS)
+	$(NVCC) $(NVCC_FLAGS) -DUSE_NVTX -o $@ $<
 
 clean:
-	rm -f bfs bfs_nvtx result_gunrock.txt result_gunrock_style.txt
+	rm -f bfs bfs_nvtx result_gunrock.txt
 
 .PHONY: all nvtx clean
