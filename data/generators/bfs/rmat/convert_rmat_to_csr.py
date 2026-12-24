@@ -1,155 +1,83 @@
 #!/usr/bin/env python3
 """
-Fast converter from RMAT edge list format to Rodinia CSR format.
+Turn a PaRMAT edge list into an undirected graph in the Rodinia BFS format.
 
-RMAT format (input):
-    source destination
-    source destination
-    ...
+Usage: convert_rmat_to_csr.py <edge_list> <output> <nodes> [seed]
 
-Rodinia CSR format (output):
-    <num_nodes>
-    <start_edge_idx_0> <num_edges_0>
-    <start_edge_idx_1> <num_edges_1>
-    ...
-    
-    <source_node>
-    
-    <total_edges>
-    <dest_0> <weight_0>
-    <dest_1> <weight_1>
-    ...
+PaRMAT writes every edge once, from the lower to the higher node number. That is
+not an undirected graph yet, and low numbers are always the nodes with the most
+edges. So this script, as Graph500 asks for:
+
+  1. renumbers the nodes at random (the seed fixes the order),
+  2. stores every edge in both directions,
+  3. drops self-loops and repeated edges.
+
+The start node in the file is a random node that has at least one edge.
+The file format is described in ../README.md.
 """
 
-import numpy as np
 import sys
-from collections import defaultdict
 
-def convert_rmat_to_rodinia(input_file, output_file, source_node=0):
-    """
-    Convert RMAT edge list to Rodinia CSR format.
-    
-    Args:
-        input_file: Path to RMAT edge list file
-        output_file: Path to output Rodinia format file
-        source_node: Starting node for BFS (default: 0)
-    """
-    print(f"Reading RMAT edge list from {input_file}...")
-    
-    # Read edge list
-    try:
-        edges = np.loadtxt(input_file, dtype=np.int32, ndmin=2)
-        if edges.shape[0] == 0:
-            print("Error: Empty input file")
-            return
-        
-        if edges.shape[1] != 2:
-            print(f"Error: Expected 2 columns, got {edges.shape[1]}")
-            return
-            
-    except Exception as e:
-        print(f"Error reading file: {e}")
-        return
-    
-    sources = edges[:, 0]
-    destinations = edges[:, 1]
-    num_edges = len(edges)
-    
-    print(f"  Loaded {num_edges:,} edges")
+import numpy as np
 
-    # Both BFS readers (bfs_3.1 and bfs_4.0) store edge offsets and the
-    # edge count as 32-bit int. A graph with >= 2^31 adjacency entries (e.g.
-    # 32M vertices x EF=64) would overflow silently, so refuse to write it.
-    INT32_MAX = 2**31 - 1
-    if num_edges > INT32_MAX:
-        print(f"Error: {num_edges:,} edges exceeds INT32_MAX ({INT32_MAX:,}); "
-              "the Rodinia BFS readers use 32-bit edge offsets.")
-        sys.exit(1)
-    
-    # Find number of nodes
-    num_nodes = max(sources.max(), destinations.max()) + 1
-    print(f"  Detected {num_nodes:,} nodes (0 to {num_nodes-1})")
-    
-    # Build CSR format using efficient sorting
-    print("Building CSR format...")
-    
-    # Sort edges by source node for CSR construction
-    sort_idx = np.argsort(sources, kind='stable')
-    sources_sorted = sources[sort_idx]
-    destinations_sorted = destinations[sort_idx]
-    
-    # Build row offsets and count edges per node
-    node_edge_counts = np.bincount(sources_sorted, minlength=num_nodes)
-    row_offsets = np.zeros(num_nodes, dtype=np.int64)
-    row_offsets[1:] = np.cumsum(node_edge_counts[:-1])
-    
-    # Create edge list in CSR order
-    edge_list = destinations_sorted
-    
-    print(f"  CSR construction complete")
-    print(f"  Average degree: {num_edges/num_nodes:.2f}")
-    print(f"  Max degree: {node_edge_counts.max()}")
-    
-    # Write to Rodinia format
-    print(f"Writing Rodinia format to {output_file}...")
-    
-    with open(output_file, 'w') as f:
-        # Write number of nodes
-        f.write(f"{num_nodes}\n")
-        
-        # Write node information (start_index, num_edges)
-        for i in range(num_nodes):
-            f.write(f"{row_offsets[i]} {node_edge_counts[i]}\n")
-        
-        # Empty line
-        f.write("\n")
-        
-        # Write source node
-        f.write(f"{source_node}\n")
-        
-        # Empty line
-        f.write("\n")
-        
-        # Write total number of edges
-        f.write(f"{num_edges}\n")
-        
-        # Write edge list (destination, weight)
-        # For unweighted graphs, use weight = 1
-        for dest in edge_list:
-            f.write(f"{dest} 1\n")
-    
-    print(f"Conversion complete!")
-    print(f"  Output: {output_file}")
-    print(f"  Nodes: {num_nodes:,}")
-    print(f"  Edges: {num_edges:,}")
-    print(f"  Source node: {source_node}")
+INT32_MAX = 2**31 - 1
+CHUNK = 1 << 20  # lines written at a time
+
+
+def to_undirected_csr(edges, nodes, rng):
+    """Return (row offsets, neighbours) of the renumbered, undirected graph."""
+    new_id = rng.permutation(nodes)
+    src, dst = new_id[edges[:, 0]], new_id[edges[:, 1]]
+    keep = src != dst
+    src, dst = src[keep], dst[keep]
+
+    # One number per stored edge, so that sorting groups the edges by node
+    keys = np.concatenate([src * nodes + dst, dst * nodes + src])
+    del src, dst, keep
+    keys.sort()
+    if len(keys):
+        keys = keys[np.concatenate([[True], keys[1:] != keys[:-1]])]
+
+    offsets = np.zeros(nodes + 1, dtype=np.int64)
+    np.cumsum(np.bincount(keys // nodes, minlength=nodes), out=offsets[1:])
+    return offsets, (keys % nodes).astype(np.int32)
+
+
+def write_rodinia(path, offsets, neighbours, source):
+    """Write the graph as text, see ../README.md."""
+    nodes, degrees = len(offsets) - 1, np.diff(offsets)
+    with open(path, "w", newline="\n") as f:
+        f.write(f"{nodes}\n")
+        for i in range(0, nodes, CHUNK):
+            start, count = offsets[i:min(i + CHUNK, nodes)].tolist(), degrees[i:i + CHUNK].tolist()
+            f.write("".join(f"{s} {c}\n" for s, c in zip(start, count)))
+        f.write(f"\n{source}\n\n{len(neighbours)}\n")
+        for i in range(0, len(neighbours), CHUNK):
+            f.write("".join(f"{v} 1\n" for v in neighbours[i:i + CHUNK].tolist()))
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python convert_rmat_to_rodinia.py <input_rmat_file> [output_file] [source_node]")
-        print("\nExample:")
-        print("  python convert_rmat_to_rodinia.py out.txt graph.txt 0")
-        print("\nDefault output file: <input>_rodinia.txt")
-        print("Default source node: 0")
-        sys.exit(1)
-    
-    input_file = sys.argv[1]
-    
-    # Determine output file
-    if len(sys.argv) >= 3:
-        output_file = sys.argv[2]
-    else:
-        # Generate default output filename
-        if input_file.endswith('.txt'):
-            output_file = input_file[:-4] + '_rodinia.txt'
-        else:
-            output_file = input_file + '_rodinia.txt'
-    
-    # Get source node
-    source_node = int(sys.argv[3]) if len(sys.argv) >= 4 else 0
-    
-    convert_rmat_to_rodinia(input_file, output_file, source_node)
+    if len(sys.argv) not in (4, 5):
+        sys.exit(__doc__.strip())
+    edge_list, output, nodes = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    rng = np.random.default_rng(int(sys.argv[4]) if len(sys.argv) == 5 else 1)
+
+    edges = np.loadtxt(edge_list, dtype=np.int64, ndmin=2)
+    if edges.size == 0 or edges.shape[1] != 2:
+        sys.exit(f"Error: {edge_list} is not a list of edges")
+    if edges.min() < 0 or edges.max() >= nodes:
+        sys.exit(f"Error: {edge_list} has node numbers outside 0 to {nodes - 1}")
+
+    offsets, neighbours = to_undirected_csr(edges, nodes, rng)
+    # The BFS programs keep edge numbers in 32-bit integers
+    if len(neighbours) > INT32_MAX:
+        sys.exit(f"Error: {len(neighbours):,} stored edges, the BFS programs can read {INT32_MAX:,}")
+
+    degrees = np.diff(offsets)
+    source = int(rng.choice(np.flatnonzero(degrees)))
+    write_rodinia(output, offsets, neighbours, source)
+    print(f"{output}: {nodes:,} nodes, {len(neighbours) // 2:,} undirected edges "
+          f"({len(neighbours):,} stored), largest degree {degrees.max():,}, start node {source}")
 
 
 if __name__ == "__main__":
