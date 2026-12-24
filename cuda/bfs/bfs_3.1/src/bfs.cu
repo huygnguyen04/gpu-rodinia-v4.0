@@ -15,33 +15,18 @@
 
   Created by Pawan Harish.
  ************************************************************************************/
-#include <stdlib.h>
 #include <stdio.h>
-#include <string.h>
+#include <stdlib.h>
 #include <math.h>
 #include <cuda.h>
 
-#ifdef TIMING
-#include "timing.h"
-#endif
+#include "bfs_common.h"
 
 #define MAX_THREADS_PER_BLOCK 512
 
-int no_of_nodes;
-int edge_list_size;
-FILE *fp;
-
-#ifdef TIMING
-struct timeval tv;
-struct timeval tv_total_start, tv_total_end;
-struct timeval tv_h2d_start, tv_h2d_end;
-struct timeval tv_d2h_start, tv_d2h_end;
-struct timeval tv_kernel_start, tv_kernel_end;
-struct timeval tv_mem_alloc_start, tv_mem_alloc_end;
-struct timeval tv_close_start, tv_close_end;
-float init_time = 0, mem_alloc_time = 0, h2d_time = 0, kernel_time = 0,
-      d2h_time = 0, close_time = 0, total_time = 0;
-#endif
+#define CUDA_CHECK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { \
+	fprintf(stderr, "CUDA %s:%d: %s\n", __FILE__, __LINE__, cudaGetErrorString(e)); \
+	exit(1); } } while (0)
 
 //Structure to hold a node information
 struct Node
@@ -53,249 +38,179 @@ struct Node
 #include "kernel.cu"
 #include "kernel2.cu"
 
-void BFSGraph(int argc, char** argv);
-
-////////////////////////////////////////////////////////////////////////////////
-// Main Program
-////////////////////////////////////////////////////////////////////////////////
-int main( int argc, char** argv) 
+//The graph on the host, in pinned memory so that copies to the GPU run at full speed
+struct Graph
 {
-	no_of_nodes=0;
-	edge_list_size=0;
-	BFSGraph( argc, argv);
+	int no_of_nodes, edge_list_size, source;
+	Node* nodes;
+	int* edges;
+};
+
+//The graph and the state of a search on the GPU
+struct Device
+{
+	Node* graph_nodes;
+	int* graph_edges;
+	bool *graph_mask, *updating_graph_mask, *graph_visited;
+	int* cost;
+	bool* over;
+};
+
+void ReadError(const char* path)
+{
+	fprintf(stderr, "Error reading graph file %s\n", path);
+	exit(1);
 }
 
-void Usage(int argc, char**argv){
-
-fprintf(stderr,"Usage: %s <input_file>\n", argv[0]);
-
-}
-////////////////////////////////////////////////////////////////////////////////
-//Apply BFS on a Graph using CUDA
-////////////////////////////////////////////////////////////////////////////////
-void BFSGraph( int argc, char** argv) 
+Graph ReadGraph(const char* path)
 {
+	Graph g;
+	FILE* fp = fopen(path, "r");
+	if (!fp || fscanf(fp, "%d", &g.no_of_nodes) != 1) ReadError(path);
 
-    char *input_f;
-	if(argc!=2){
-	Usage(argc, argv);
-	exit(0);
-	}
+	CUDA_CHECK(cudaMallocHost((void**) &g.nodes, sizeof(Node)*g.no_of_nodes));
+	for (int i = 0; i < g.no_of_nodes; i++)
+		if (fscanf(fp, "%d %d", &g.nodes[i].starting, &g.nodes[i].no_of_edges) != 2) ReadError(path);
 
-	input_f = argv[1];
-	printf("Reading File\n");
-	//Read in Graph from a file
-	fp = fopen(input_f,"r");
-	if(!fp)
-	{
-		printf("Error Reading graph file\n");
-		return;
-	}
+	if (fscanf(fp, "%d %d", &g.source, &g.edge_list_size) != 2) ReadError(path);
+	if (g.source < 0 || g.source >= g.no_of_nodes) ReadError(path);
 
-	int source = 0;
+	CUDA_CHECK(cudaMallocHost((void**) &g.edges, sizeof(int)*g.edge_list_size));
+	int cost;
+	for (int i = 0; i < g.edge_list_size; i++)
+		if (fscanf(fp, "%d %d", &g.edges[i], &cost) != 2) ReadError(path);
 
-	fscanf(fp,"%d",&no_of_nodes);
+	fclose(fp);
+	return g;
+}
 
-	int num_of_blocks = 1;
-	int num_of_threads_per_block = no_of_nodes;
-
+////////////////////////////////////////////////////////////////////////////////
+//One breadth first search. Returns the number of levels.
+////////////////////////////////////////////////////////////////////////////////
+int BFSGraph(const Device& d, int no_of_nodes, int source)
+{
 	//Make execution Parameters according to the number of nodes
 	//Distribute threads across multiple Blocks if necessary
-	if(no_of_nodes>MAX_THREADS_PER_BLOCK)
+	int num_of_blocks = 1;
+	int num_of_threads_per_block = no_of_nodes;
+	if (no_of_nodes > MAX_THREADS_PER_BLOCK)
 	{
-		num_of_blocks = (int)ceil(no_of_nodes/(double)MAX_THREADS_PER_BLOCK); 
-		num_of_threads_per_block = MAX_THREADS_PER_BLOCK; 
+		num_of_blocks = (int)ceil(no_of_nodes/(double)MAX_THREADS_PER_BLOCK);
+		num_of_threads_per_block = MAX_THREADS_PER_BLOCK;
+	}
+	dim3 grid(num_of_blocks, 1, 1);
+	dim3 threads(num_of_threads_per_block, 1, 1);
+
+	{
+		NVTX_RANGE("Reset");
+		CUDA_CHECK(cudaMemset(d.graph_mask, 0, sizeof(bool)*no_of_nodes));
+		CUDA_CHECK(cudaMemset(d.updating_graph_mask, 0, sizeof(bool)*no_of_nodes));
+		CUDA_CHECK(cudaMemset(d.graph_visited, 0, sizeof(bool)*no_of_nodes));
+		CUDA_CHECK(cudaMemset(d.cost, 0xFF, sizeof(int)*no_of_nodes));  //-1 = not reached
+
+		//set the source node as true in the mask
+		CUDA_CHECK(cudaMemset(d.graph_mask + source, 1, sizeof(bool)));
+		CUDA_CHECK(cudaMemset(d.graph_visited + source, 1, sizeof(bool)));
+		CUDA_CHECK(cudaMemset(d.cost + source, 0, sizeof(int)));
 	}
 
-	// allocate host memory
-	Node* h_graph_nodes = (Node*) malloc(sizeof(Node)*no_of_nodes);
-	bool *h_graph_mask = (bool*) malloc(sizeof(bool)*no_of_nodes);
-	bool *h_updating_graph_mask = (bool*) malloc(sizeof(bool)*no_of_nodes);
-	bool *h_graph_visited = (bool*) malloc(sizeof(bool)*no_of_nodes);
-
-	int start, edgeno;   
-	// initalize the memory
-	for( unsigned int i = 0; i < no_of_nodes; i++) 
-	{
-		fscanf(fp,"%d %d",&start,&edgeno);
-		h_graph_nodes[i].starting = start;
-		h_graph_nodes[i].no_of_edges = edgeno;
-		h_graph_mask[i]=false;
-		h_updating_graph_mask[i]=false;
-		h_graph_visited[i]=false;
-	}
-
-	//read the source node from the file
-	fscanf(fp,"%d",&source);
-	source=0;
-
-	//set the source node as true in the mask
-	h_graph_mask[source]=true;
-	h_graph_visited[source]=true;
-
-	fscanf(fp,"%d",&edge_list_size);
-
-	int id,cost;
-	int* h_graph_edges = (int*) malloc(sizeof(int)*edge_list_size);
-	for(int i=0; i < edge_list_size ; i++)
-	{
-		fscanf(fp,"%d",&id);
-		fscanf(fp,"%d",&cost);
-		h_graph_edges[i] = id;
-	}
-
-	if(fp)
-		fclose(fp);    
-
-	printf("Read File\n");
-
-#ifdef  TIMING
-    gettimeofday(&tv_total_start, NULL);
-#endif
-	//Copy the Node list to device memory
-	Node* d_graph_nodes;
-	cudaMalloc( (void**) &d_graph_nodes, sizeof(Node)*no_of_nodes) ;
-	cudaMemcpy( d_graph_nodes, h_graph_nodes, sizeof(Node)*no_of_nodes, cudaMemcpyHostToDevice) ;
-
-	//Copy the Edge List to device Memory
-	int* d_graph_edges;
-	cudaMalloc( (void**) &d_graph_edges, sizeof(int)*edge_list_size) ;
-	cudaMemcpy( d_graph_edges, h_graph_edges, sizeof(int)*edge_list_size, cudaMemcpyHostToDevice) ;
-
-	//Copy the Mask to device memory
-	bool* d_graph_mask;
-	cudaMalloc( (void**) &d_graph_mask, sizeof(bool)*no_of_nodes) ;
-	cudaMemcpy( d_graph_mask, h_graph_mask, sizeof(bool)*no_of_nodes, cudaMemcpyHostToDevice) ;
-
-	bool* d_updating_graph_mask;
-	cudaMalloc( (void**) &d_updating_graph_mask, sizeof(bool)*no_of_nodes) ;
-	cudaMemcpy( d_updating_graph_mask, h_updating_graph_mask, sizeof(bool)*no_of_nodes, cudaMemcpyHostToDevice) ;
-
-	//Copy the Visited nodes array to device memory
-	bool* d_graph_visited;
-	cudaMalloc( (void**) &d_graph_visited, sizeof(bool)*no_of_nodes) ;
-	cudaMemcpy( d_graph_visited, h_graph_visited, sizeof(bool)*no_of_nodes, cudaMemcpyHostToDevice) ;
-
-	// allocate mem for the result on host side
-	int* h_cost = (int*) malloc( sizeof(int)*no_of_nodes);
-	for(int i=0;i<no_of_nodes;i++)
-		h_cost[i]=-1;
-	h_cost[source]=0;
-	
-	// allocate device memory for result
-	int* d_cost;
-	cudaMalloc( (void**) &d_cost, sizeof(int)*no_of_nodes);
-	cudaMemcpy( d_cost, h_cost, sizeof(int)*no_of_nodes, cudaMemcpyHostToDevice) ;
-
-	//make a bool to check if the execution is over
-	bool *d_over;
-	cudaMalloc( (void**) &d_over, sizeof(bool));
-#ifdef  TIMING
-    gettimeofday(&tv_mem_alloc_end, NULL);
-    tvsub(&tv_mem_alloc_end, &tv_total_start, &tv);
-    h2d_time = tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
-#endif
-
-	printf("Copied Everything to GPU memory\n");
-
-	// setup execution parameters
-	dim3  grid( num_of_blocks, 1, 1);
-	dim3  threads( num_of_threads_per_block, 1, 1);
-
-	int k=0;
-	printf("Start traversing the tree\n");
+	int k = 0;
 	bool stop;
 	//Call the Kernel untill all the elements of Frontier are not false
 	do
 	{
+		NVTX_RANGE("Level");
 		//if no thread changes this value then the loop stops
-		stop=false;
-#ifdef  TIMING
-		gettimeofday(&tv_h2d_start, NULL);
-#endif
-		cudaMemcpy( d_over, &stop, sizeof(bool), cudaMemcpyHostToDevice) ;
-#ifdef  TIMING
-		gettimeofday(&tv_h2d_end, NULL);
-		tvsub(&tv_h2d_end, &tv_h2d_start, &tv);
-		h2d_time += tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
-#endif
+		stop = false;
+		CUDA_CHECK(cudaMemcpy(d.over, &stop, sizeof(bool), cudaMemcpyHostToDevice));
 
-		Kernel<<< grid, threads, 0 >>>( d_graph_nodes, d_graph_edges, d_graph_mask, d_updating_graph_mask, d_graph_visited, d_cost, no_of_nodes);
-		// check if kernel execution generated and error
+		Kernel<<< grid, threads, 0 >>>(d.graph_nodes, d.graph_edges, d.graph_mask, d.updating_graph_mask, d.graph_visited, d.cost, no_of_nodes);
+		Kernel2<<< grid, threads, 0 >>>(d.graph_mask, d.updating_graph_mask, d.graph_visited, d.over, no_of_nodes);
 
-		Kernel2<<< grid, threads, 0 >>>( d_graph_mask, d_updating_graph_mask, d_graph_visited, d_over, no_of_nodes);
-		// check if kernel execution generated and error
-
-#ifdef  TIMING
-		cudaDeviceSynchronize();
-		gettimeofday(&tv_kernel_end, NULL);
-		tvsub(&tv_kernel_end, &tv_h2d_end, &tv);
-		kernel_time += tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
-#endif
-
-		cudaMemcpy( &stop, d_over, sizeof(bool), cudaMemcpyDeviceToHost) ;
-#ifdef  TIMING
-		gettimeofday(&tv_d2h_end, NULL);
-		tvsub(&tv_d2h_end, &tv_kernel_end, &tv);
-		d2h_time += tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
-#endif
-
+		CUDA_CHECK(cudaMemcpy(&stop, d.over, sizeof(bool), cudaMemcpyDeviceToHost));
 		k++;
 	}
-	while(stop);
+	while (stop);
+	return k;
+}
 
+////////////////////////////////////////////////////////////////////////////////
+// Main Program
+////////////////////////////////////////////////////////////////////////////////
+int main(int argc, char** argv)
+{
+	BfsOptions options = parse_bfs_options(argc, argv);
 
-	printf("Kernel Executed %d times\n",k);
+	printf("Reading %s\n", options.graph);
+	Graph g = ReadGraph(options.graph);
+	const int n = g.no_of_nodes;
+	printf("Graph: %d nodes, %d stored edges\n", n, g.edge_list_size);
 
-	// copy result from device to host
-#ifdef  TIMING
-	gettimeofday(&tv_d2h_start, NULL);
-#endif
-	cudaMemcpy( h_cost, d_cost, sizeof(int)*no_of_nodes, cudaMemcpyDeviceToHost) ;
-#ifdef  TIMING
-	gettimeofday(&tv_d2h_end, NULL);
-	tvsub(&tv_d2h_end, &tv_d2h_start, &tv);
-	d2h_time += tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
-#endif
+	auto neighbours = [&](int v) {
+		const int* first = g.edges + g.nodes[v].starting;
+		return Neighbours{first, first + g.nodes[v].no_of_edges};
+	};
 
-	//Store the result into a file
-	FILE *fpo = fopen("result.txt","w");
-	for(int i=0;i<no_of_nodes;i++)
-		fprintf(fpo,"%d) cost:%d\n",i,h_cost[i]);
-	fclose(fpo);
-	printf("Result stored in result.txt\n");
+	Device d;
+	CUDA_CHECK(cudaMalloc((void**) &d.graph_nodes, sizeof(Node)*n));
+	CUDA_CHECK(cudaMalloc((void**) &d.graph_edges, sizeof(int)*g.edge_list_size));
+	CUDA_CHECK(cudaMalloc((void**) &d.graph_mask, sizeof(bool)*n));
+	CUDA_CHECK(cudaMalloc((void**) &d.updating_graph_mask, sizeof(bool)*n));
+	CUDA_CHECK(cudaMalloc((void**) &d.graph_visited, sizeof(bool)*n));
+	CUDA_CHECK(cudaMalloc((void**) &d.cost, sizeof(int)*n));
+	CUDA_CHECK(cudaMalloc((void**) &d.over, sizeof(bool)));
+	int* h_cost;
+	CUDA_CHECK(cudaMallocHost((void**) &h_cost, sizeof(int)*n));
 
+	double start = now_ms();
+	{
+		NVTX_RANGE("Copy graph to GPU");
+		CUDA_CHECK(cudaMemcpy(d.graph_nodes, g.nodes, sizeof(Node)*n, cudaMemcpyHostToDevice));
+		CUDA_CHECK(cudaMemcpy(d.graph_edges, g.edges, sizeof(int)*g.edge_list_size, cudaMemcpyHostToDevice));
+		CUDA_CHECK(cudaDeviceSynchronize());
+	}
+	double graph_copy_ms = now_ms() - start;
 
-	// cleanup memory
-	free( h_graph_nodes);
-	free( h_graph_edges);
-	free( h_graph_mask);
-	free( h_updating_graph_mask);
-	free( h_graph_visited);
-	free( h_cost);
-#ifdef  TIMING
-    gettimeofday(&tv_close_start, NULL);
-#endif
-	cudaFree(d_graph_nodes);
-	cudaFree(d_graph_edges);
-	cudaFree(d_graph_mask);
-	cudaFree(d_updating_graph_mask);
-	cudaFree(d_graph_visited);
-	cudaFree(d_cost);
+	std::vector<int> sources = pick_sources(n, neighbours, g.source, options.searches);
+	if (sources.size() > 1)
+	{
+		NVTX_RANGE("Warm-up");   //not timed: CUDA loads the kernels when they first run
+		BFSGraph(d, n, sources[0]);
+	}
 
-#ifdef  TIMING
-	gettimeofday(&tv_close_end, NULL);
-	tvsub(&tv_close_end, &tv_close_start, &tv);
-	close_time = tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
-	tvsub(&tv_close_end, &tv_total_start, &tv);
-	total_time = tv.tv_sec * 1000.0 + (float) tv.tv_usec / 1000.0;
+	BfsReport report;
+	bool correct = true;
+	for (size_t i = 0; i < sources.size(); i++)
+	{
+		start = now_ms();
+		int levels;
+		{
+			NVTX_RANGE("Search");
+			levels = BFSGraph(d, n, sources[i]);
+		}
+		double searched = now_ms();
+		{
+			NVTX_RANGE("Copy result to host");
+			CUDA_CHECK(cudaMemcpy(h_cost, d.cost, sizeof(int)*n, cudaMemcpyDeviceToHost));
+		}
+		double copied = now_ms();
 
-	printf("Init: %f\n", init_time);
-	printf("MemAlloc: %f\n", mem_alloc_time);
-	printf("HtoD: %f\n", h2d_time);
-	printf("Exec: %f\n", kernel_time);
-	printf("DtoH: %f\n", d2h_time);
-	printf("Close: %f\n", close_time);
-	printf("Total: %f\n", total_time);
-#endif
+		report.add(n, neighbours, sources[i], h_cost, levels, searched - start, copied - searched);
+		if (options.check) correct = check_distances(n, neighbours, sources[i], h_cost) && correct;
+		if (i == 0) write_distances("result.txt", h_cost, n);
+	}
+	report.print(graph_copy_ms, (double)sizeof(Node)*n + (double)sizeof(int)*g.edge_list_size);
+	if (options.check) printf("Check:                %s\n", correct ? "all distances are correct" : "FAILED");
+
+	cudaFree(d.graph_nodes);
+	cudaFree(d.graph_edges);
+	cudaFree(d.graph_mask);
+	cudaFree(d.updating_graph_mask);
+	cudaFree(d.graph_visited);
+	cudaFree(d.cost);
+	cudaFree(d.over);
+	cudaFreeHost(g.nodes);
+	cudaFreeHost(g.edges);
+	cudaFreeHost(h_cost);
+	return correct ? 0 : 1;
 }

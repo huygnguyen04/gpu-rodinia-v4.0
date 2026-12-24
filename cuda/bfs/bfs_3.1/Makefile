@@ -6,17 +6,17 @@
 
 include ../../../common/make.config
 
-NVCC_FLAGS := -arch=$(ARCH) -I../../util
-KERNELS    := src/kernel.cu src/kernel2.cu
+NVCC_FLAGS := -O3 -lineinfo -std=c++11 -arch=$(ARCH) -I../../util
+HEADERS    := src/kernel.cu src/kernel2.cu ../../util/bfs_common.h
 
 all: bfs
 nvtx: bfs_nvtx
 
-bfs: src/bfs.cu $(KERNELS)
-	$(NVCC) $(NVCC_FLAGS) -DTIMING -o $@ $<
+bfs: src/bfs.cu $(HEADERS)
+	$(NVCC) $(NVCC_FLAGS) -o $@ $<
 
-bfs_nvtx: src/bfs_nvtx.cu $(KERNELS)
-	$(NVCC) $(NVCC_FLAGS) -O3 -lineinfo -use_fast_math -std=c++11 -o $@ $<
+bfs_nvtx: src/bfs.cu $(HEADERS)
+	$(NVCC) $(NVCC_FLAGS) -DUSE_NVTX -o $@ $<
 
 clean:
 	rm -f bfs bfs_nvtx result.txt
